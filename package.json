@@ -1,0 +1,13 @@
+{
+  "name": "bengaluru-jobs-hosted",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "fflate": "0.8.2",
+    "pdfjs-dist": "5.4.624"
+  },
+  "type": "module"
+}
