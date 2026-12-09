@@ -51,7 +51,7 @@ const BOARDS = new Map([
 ]);
 
 const RESUME_BOARDS = [
-  { name: "LinkedIn", domain: "linkedin.com", site: "linkedin.com/jobs/view", path: /^\/jobs\/view\/[^/]+\/?$/ },
+  { name: "LinkedIn", domain: "linkedin.com", site: "in.linkedin.com", path: /^\/jobs\/view\/[^/]+\/?$/ },
   { name: "Naukri", domain: "naukri.com", path: /^\/job-listings-[^/]+-\d+\/?$/ },
   { name: "Indeed India", domain: "indeed.com", site: "in.indeed.com", path: /^\/viewjob\/?$/ },
   { name: "Foundit", domain: "foundit.in", path: /^\/job\/[^/]+-\d+\/?$/ },
@@ -555,7 +555,7 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
     for (let start = 0; start < queries.length; start += 3) {
       await Promise.all(queries.slice(start, start + 3).map(async ({ board, title }) => {
         const site = board.site ?? board.domain;
-        const query = `site:${site} ${queryText(title).trim()} ${cityQuery}${board.type ? " hiring" : ""}`;
+        const query = `site:${site} ${queryText(title).trim()} ${cityQuery}${board.type ? " hiring" : " apply"}`;
         try {
           const rows = await fetchListings(env, query, freshness);
           searched.add(board.name);

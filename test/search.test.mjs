@@ -64,7 +64,7 @@ async function rpc(method, params) {
 
 test("website search prioritizes the first 24 hours and matches all ten portals", async t => {
   const source = linkedin(1001);
-  const calls = installFixtures(t, query => query.includes("linkedin.com/jobs/view") ? [indexed(source)] : [],
+  const calls = installFixtures(t, query => query.includes("in.linkedin.com") ? [indexed(source)] : [],
     { [source]: () => html(job(3)) });
   const { status, data } = await website({ titles: [role], skills: ["React", "Node.js"], location: city, limit: 1 });
   assert.equal(status, 200);
@@ -88,10 +88,10 @@ test("wider discovery reaches every portal and expands only as far as needed", a
   { [source]: () => html(job(60)) });
   const { data } = await website({ titles: [role, "Backend Developer"], location: city, limit: 1 });
   assert.equal(calls.length, 30);
-  assert.ok(calls.every(({ query }) => query.endsWith("Bangalore") || query.endsWith("Bangalore hiring")));
-  assert.ok(calls.some(({ query }) => query === "site:naukri.com Backend Developer Bangalore"));
+  assert.ok(calls.every(({ query }) => query.endsWith("Bangalore apply") || query.endsWith("Bangalore hiring")));
+  assert.ok(calls.some(({ query }) => query === "site:naukri.com Backend Developer Bangalore apply"));
   assert.ok(calls.some(({ freshness, query }) => freshness === "pw" &&
-    query === "site:naukri.com Full Stack Developer Bangalore"));
+    query === "site:naukri.com Full Stack Developer Bangalore apply"));
   assert.equal(data.window_hours, 72);
   assert.equal(data.jobs[0].posting_date, job(60).datePosted);
   assert.equal(data.within_24_hours, 0);
@@ -102,7 +102,7 @@ test("rejects stale, closed, date-unverified and broken application links and de
   const linked = ids.map(linkedin);
   const cross = naukri(1111);
   const ats = "https://jobs.lever.co/fixture/invalid-id";
-  const calls = installFixtures(t, query => query.includes("linkedin.com/jobs/view") ? [
+  const calls = installFixtures(t, query => query.includes("in.linkedin.com") ? [
     indexed(linked[0]), indexed(linked[1], job(1)), indexed(linked[2]), indexed(linked[3], job(2)),
     indexed(linked[4], job(200)), indexed(linked[5]), indexed(linked[6]), indexed(linked[7]), indexed(linked[8]),
   ] : query.includes("naukri.com") ? [indexed(cross)] : [], {
@@ -131,7 +131,7 @@ test("rejects stale, closed, date-unverified and broken application links and de
 test("only searches the selected location and honors optional candidate experience", async t => {
   const source = linkedin(1201);
   const second = linkedin(1202);
-  const calls = installFixtures(t, query => query.includes("linkedin.com/jobs/view") ? [
+  const calls = installFixtures(t, query => query.includes("in.linkedin.com") ? [
     { ...indexed(source), title: role + " at Fixture Employer | Pune" },
     { ...indexed(second), title: role + " at Fixture Employer | Pune" },
   ] : [], {
