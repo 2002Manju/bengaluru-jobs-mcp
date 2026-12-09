@@ -278,7 +278,10 @@ function resumeListing(row, board, titles, location, now) {
     (!post && matchesRole(new URL(link).pathname, role)));
   if (!roles.length) return null;
   const places = placesFromSchema(schema);
-  if (!includesTerms(places.length ? places.join(" ") : evidence + " " + new URL(link).pathname, terms(location))) return null;
+  // Indexed locations can be missing or stale. Use them to order checks;
+  // the live listing must independently confirm the selected location.
+  const indexedLocationMatches = includesTerms(places.length ? places.join(" ") :
+    evidence + " " + new URL(link).pathname, terms(location));
   const indexedDate = postingDate(schema?.originalDatePosted ?? schema?.datePosted, now);
   if (post) {
     const direct = evidence.match(/\bhttps:\/\/(?:[a-z]+\.)?linkedin\.com\/jobs\/view\/(?:[^/\s<>]+-)?(\d+)/i)?.[1];
@@ -286,7 +289,7 @@ function resumeListing(row, board, titles, location, now) {
     link = `https://www.linkedin.com/jobs/view/${direct}/`;
     board = RESUME_BOARDS[0];
   }
-  return { board, link, roles, indexedDate: post ? null : indexedDate,
+  return { board, link, roles, indexedLocationMatches, indexedDate: post ? null : indexedDate,
     indexedClosed: !post && jobUnavailable(schema, [heading, ...snippets], now),
     indexedApply: !post && /\b(?:apply now|easy apply|quick apply)\b/i.test(evidence), post };
 }
@@ -579,6 +582,7 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
               }
               existing.indexedClosed ||= candidate.indexedClosed;
               existing.indexedApply ||= candidate.indexedApply;
+              existing.indexedLocationMatches ||= candidate.indexedLocationMatches;
               if (existing.indexedClosed) checked.set(key, { status: "closed" });
             } else {
               candidates.set(key, candidate);
@@ -606,6 +610,7 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
     }
     for (const group of groups.values()) {
       group.sort(([, a], [, b]) => Number(Boolean(b.indexedDate)) - Number(Boolean(a.indexedDate)) ||
+        Number(b.indexedLocationMatches) - Number(a.indexedLocationMatches) ||
         Number(b.indexedApply) - Number(a.indexedApply));
     }
     const pool = SEARCH_BOARDS.map(board => board.name).filter((name, i, all) => all.indexOf(name) === i)

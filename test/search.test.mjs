@@ -128,6 +128,31 @@ test("rejects stale, closed, date-unverified and broken application links and de
   assert.deepEqual(data.jobs.map(item => item.apply_link), [linked[0]]);
 });
 
+test("verifies candidates without an indexed city and still requires live location, date and application evidence", async t => {
+  const [valid, wrongCity, noCity, noDate, noApply] = [1211, 1212, 1213, 1214, 1215].map(linkedin);
+  const fetched = new Set();
+  const page = (link, schema, action) => () => {
+    fetched.add(link);
+    return html(schema, action);
+  };
+  installFixtures(t, query => query.includes("in.linkedin.com") ?
+    [valid, wrongCity, noCity, noDate, noApply].map(url => ({ url, title: role, description: "Apply now." })) : [], {
+    [valid]: page(valid, job(3, { jobLocation: { address: { addressLocality: "Bangalore" } } })),
+    [wrongCity]: page(wrongCity, job(3, { jobLocation: { address: { addressLocality: "Pune" } } })),
+    [noCity]: page(noCity, job(3, { jobLocation: null })),
+    [noDate]: page(noDate, job(3, { datePosted: null })),
+    [noApply]: page(noApply, job(3), '<button disabled>Apply now</button>'),
+  });
+  const { status, data } = await website({ titles: [role], location: city });
+  assert.equal(status, 200);
+  assert.deepEqual(fetched, new Set([valid, wrongCity, noCity, noDate, noApply]));
+  assert.deepEqual(data.jobs.map(item => item.listing_url), [valid]);
+  assert.equal(data.jobs[0].posting_date, job(3).datePosted);
+  assert.equal(data.jobs[0].apply_link, valid);
+  assert.equal(data.application_unverified_count, 1);
+  assert.equal(data.date_unverified_count, 3);
+});
+
 test("only searches the selected location and honors optional candidate experience", async t => {
   const source = linkedin(1201);
   const second = linkedin(1202);
