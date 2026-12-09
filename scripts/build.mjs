@@ -16,5 +16,6 @@ const worker = source.replace(marker, () => "const RESUME_ASSETS = " + JSON.stri
 await Promise.all([mkdir("dist/server", { recursive: true }), mkdir("dist/.openai", { recursive: true })]);
 await Promise.all([
   writeFile("dist/server/index.js", worker),
+  copyFile("worker/experience.js", "dist/server/experience.js"),
   copyFile(".openai/hosting.json", "dist/.openai/hosting.json"),
 ]);

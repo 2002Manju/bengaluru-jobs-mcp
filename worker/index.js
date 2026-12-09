@@ -1,10 +1,12 @@
+import { estimateResumeExperience } from "./experience.js";
+
 const VERSION = "2026-07-28";
 const SERVER = { name: "bengaluru-jobs", version: "1.2.1" };
 const RESUME_SEARCH = {
   name: "find_jobs_for_resume",
-  description: "Default tool for résumé-based job search. When the user uploads or selects a résumé and asks for jobs, read it in ChatGPT, extract up to three relevant job titles and evidenced skills and experience, then call this tool. Searches ten India job boards. Prioritizes verified jobs from the last 24 hours and can expand to 72 or 96 hours. Filters by stated experience and skips duplicate listings. Send only the extracted job criteria. Use the selected résumé if several were uploaded.",
+  description: "Default tool for résumé-based job search. When the user uploads or selects a résumé and asks for jobs, read it in ChatGPT, extract up to three relevant job titles and evidenced skills and experience, then call this tool. Searches public company career feeds in Bengaluru and Hubballi. Matches skills independently of the job title. Prioritizes verified jobs from the last 24 hours and can expand to 72 or 96 hours. Filters by stated experience and skips duplicate listings. Send only the extracted job criteria. Use the selected résumé if several were uploaded.",
   inputSchema: {
-    type: "object", additionalProperties: false, required: ["titles"],
+    type: "object", additionalProperties: false,
     properties: {
       titles: { type: "array", minItems: 1, maxItems: 3, items: { type: "string", maxLength: 70 },
         description: "Likely job titles from the selected résumé. Keep skills separate." },
@@ -12,10 +14,30 @@ const RESUME_SEARCH = {
         description: "Relevant skills explicitly shown in the résumé. Omit personal details." },
       years_experience: { type: "number", minimum: 0, maximum: 65,
         description: "Relevant years supported by the résumé. Omit if unclear." },
-      location: { type: "string", maxLength: 45, default: "Bengaluru" },
+      location: { type: "string", maxLength: 45, default: "both" },
+      source: { type: "string", enum: ["careers", "boards"], default: "careers" },
+      experience: { type: "object", description: "Dated experience totals. Count overlapping months once and provide roles only when supported by dated entries.",
+        required: ["total_months", "full_time_months", "internship_months"],
+        properties: {
+          total_months: { type: "integer", minimum: 0, maximum: 780 },
+          full_time_months: { type: "integer", minimum: 0, maximum: 780 },
+          internship_months: { type: "integer", minimum: 0, maximum: 780 },
+          roles: { type: "array", maxItems: 10, items: { type: "object",
+            required: ["title", "months", "full_time_months"],
+            properties: { title: { type: "string", maxLength: 70 }, months: { type: "integer" }, full_time_months: { type: "integer" } } } },
+        },
+      },
       limit: { type: "integer", minimum: 1, maximum: 20, default: 10 },
     },
   },
+  annotations: { readOnlyHint: true, openWorldHint: true },
+};
+const CHECK_LINK = {
+  name: "check_job_link",
+  description: "Check a supported public job-detail link for a verified original posting date and working application in Bengaluru or Hubballi. Use both cities by default.",
+  inputSchema: { type: "object", additionalProperties: false, required: ["url"],
+    properties: { url: { type: "string", maxLength: 1500 }, location: { type: "string", maxLength: 45 },
+      skills: { type: "array", maxItems: 20, items: { type: "string", maxLength: 45 } } } },
   annotations: { readOnlyHint: true, openWorldHint: true },
 };
 const LINKEDIN_SEARCH = {
@@ -321,7 +343,7 @@ function requiredExperience(schema, board, url, heading, snippets) {
     new RegExp("\\b(?:experience(?: required)?|exp)\\s*[:–—-]\\s*(?:(?:at least|minimum(?: of)?)\\s+)?" +
       range + "\\s*" + years + "\\b", "i"),
     new RegExp("\\b" + range + "\\s*" + years +
-      "\\s+(?:of\\s+)?(?:(?:professional|relevant|work|hands-on|practical)\\s+)?" +
+      "\\s+(?:of\\s+)?(?:(?:professional|relevant|work|hands-on|practical|full[ -]time)\\s+)?" +
       "(?:experience|exp)\\b", "i"),
   ];
   for (const evidence of [clean(record), heading, ...snippets]) {
@@ -730,6 +752,362 @@ function rpcError(id, code, message) {
   return Response.json({ jsonrpc: "2.0", id, error: { code, message } });
 }
 
+const CAREER_FEEDS = [
+  ["greenhouse", "razorpaysoftwareprivatelimited", "Razorpay", "razorpay.com"],
+  ["greenhouse", "rubrik", "Rubrik", "www.rubrik.com"],
+  ["greenhouse", "databricks", "Databricks", "databricks.com", "www.databricks.com"],
+  ["greenhouse", "okta", "Okta", "www.okta.com"],
+  ["greenhouse", "gleanwork", "Glean"],
+  ["greenhouse", "stripe", "Stripe", "stripe.com"],
+  ["greenhouse", "zscaler", "Zscaler"],
+  ["lever", "meesho", "Meesho"],
+  ["lever", "mindtickle", "Mindtickle"],
+  ["ashby", "sarvam", "Sarvam AI"],
+  ["ashby", "ema", "Ema"],
+  ["ultimez", "ultimez", "Ultimez Technology"],
+];
+const GH_HOSTS = new Set(["job-boards.greenhouse.io", "boards.greenhouse.io"]);
+const SAFE_BOARD_HOSTS = new Set(RESUME_BOARDS.flatMap(({ domain, alias, site }) =>
+  [domain, "www." + domain, alias, alias && "www." + alias, site]).filter(host => host && !host.includes("/")));
+const TARGET_CITIES = ["Bengaluru", "Hubballi"];
+
+function selectedCareerCities(location) {
+  const selected = clean(location);
+  if (!selected || /^both$/i.test(selected)) return TARGET_CITIES;
+  const cities = selected.split(/\s*,\s*/).map(city =>
+    /^(?:bengaluru|bangalore)$/i.test(city) ? "Bengaluru" : /^(?:hubballi|hubli)$/i.test(city) ? "Hubballi" : null);
+  if (cities.some(city => !city)) throw new Error("Choose Bengaluru, Hubballi, or both.");
+  return [...new Set(cities)];
+}
+
+function inCareerCities(location, cities) {
+  return cities.some(city => (city === "Bengaluru" ? /\b(?:bengaluru|bangalore)\b/i : /\b(?:hubballi|hubli)\b/i).test(location));
+}
+
+function careerLink(value) {
+  if (typeof value !== "string" || value.length > 1500) return null;
+  let url;
+  try { url = new URL(value); } catch { return null; }
+  if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
+  const host = url.hostname;
+  const ultimez = ["ultimez.com", "www.ultimez.com"].includes(host) &&
+    url.pathname.match(/^\/career\/(\d+)-[a-z0-9-]+(\/apply)?\/?$/i);
+  if (ultimez) return { provider: "ultimez", key: "ultimez:" + ultimez[1],
+    url: "https://ultimez.com" + url.pathname.replace(/\/$/, "") + "/" };
+  const greenhouse = GH_HOSTS.has(host) && url.pathname.match(/^\/([a-z0-9_-]+)\/jobs\/(\d+)\/?$/i);
+  if (greenhouse) {
+    const [, slug, id] = greenhouse;
+    return { provider: "greenhouse", slug, id, key: "greenhouse:" + slug + ":" + id,
+      url: "https://job-boards.greenhouse.io/" + slug + "/jobs/" + id };
+  }
+  const employer = CAREER_FEEDS.find(([provider, , , ...hosts]) => provider === "greenhouse" && hosts.includes(host));
+  if (employer && /^\/(?:company\/)?careers(?:\/|$)|^\/jobs\/search\/?$/.test(url.pathname)) {
+    const id = url.searchParams.get("gh_jid") || url.pathname.match(/(?:[./])(\d+)\/?$/)?.[1];
+    if (/^\d+$/.test(id ?? "")) {
+      return { ...careerLink("https://job-boards.greenhouse.io/" + employer[1] + "/jobs/" + id),
+        url: url.origin + url.pathname + "?gh_jid=" + id };
+    }
+  }
+  const provider = host === "jobs.lever.co" ? "lever" : host === "jobs.ashbyhq.com" ? "ashby" : null;
+  const posting = provider && url.pathname.match(/^\/([a-z0-9_-]+)\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(\/(?:apply|application))?\/?$/i);
+  if (posting) {
+    const [, slug, id, action] = posting;
+    return { provider, slug, id, key: provider + ":" + slug + ":" + id, action: Boolean(action),
+      url: url.origin + "/" + slug + "/" + id + (action && action === (provider === "lever" ? "/apply" : "/application") ? action : "") };
+  }
+  if (!SAFE_BOARD_HOSTS.has(host)) return null;
+  for (const board of RESUME_BOARDS) {
+    const direct = boardLink(url.href, board);
+    if (direct) return { provider: "portal", board, key: listingKey(direct), url: direct };
+  }
+  return null;
+}
+
+function firstPartyFeedURL(provider, slug) {
+  if (provider === "greenhouse") return "https://boards-api.greenhouse.io/v1/boards/" + slug + "/jobs?content=true";
+  if (provider === "lever") return "https://api.lever.co/v0/postings/" + slug + "?mode=json";
+  return "https://api.ashbyhq.com/posting-api/job-board/" + slug;
+}
+
+async function careerResponse(url, accept, budget) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      if (budget.remaining-- <= 0) throw new Error("The verification budget was reached.");
+      const response = await fetch(url, { redirect: "manual", headers: { Accept: accept }, signal: AbortSignal.timeout(7000) });
+      if (attempt || ![429, 502, 503, 504].includes(response.status) || response.headers.has("Retry-After")) return response;
+      await response.body?.cancel();
+    } catch (error) {
+      if (attempt) throw error;
+    }
+  }
+}
+
+async function careerJSON(url, bytes, budget) {
+  const response = await careerResponse(url, "application/json", budget);
+  if (!response.ok || !response.headers.get("content-type")?.includes("json")) {
+    await response.body?.cancel();
+    throw new Error("The career feed could not be read.");
+  }
+  return JSON.parse(await readHTML(response, bytes));
+}
+
+async function employerCandidates(provider, slug, employer, now, budget) {
+  if (provider === "ultimez") {
+    const feed = "https://ultimez.com/career/?type=jobs";
+    const response = await careerResponse(feed, "text/html", budget);
+    if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) {
+      await response.body?.cancel();
+      throw new Error("The career page could not be read.");
+    }
+    const page = await readHTML(response, 1000000);
+    const links = new Map();
+    for (const [, path] of page.matchAll(/\bhref=["'](\/career\/\d+-[a-z0-9-]+\/?)["']/gi)) {
+      const link = careerLink(new URL(path, feed).href);
+      if (link) links.set(link.key, { link, employer });
+    }
+    return [...links.values()];
+  }
+  const data = await careerJSON(firstPartyFeedURL(provider, slug), 12000000, budget);
+  const rows = provider === "lever" ? data : data.jobs;
+  if (!Array.isArray(rows)) throw new Error("The career feed returned no readable listings.");
+  return rows.map(row => feedCandidate(row, provider, slug, employer, now)).filter(Boolean);
+}
+
+function jobSkills(skills, description) {
+  const work = description.toLowerCase().replace(/\b(?:nodejs|node\.js)\b/g, "node.js")
+    .replace(/\breact(?:\.js|js)\b/g, "react")
+    .replace(/\bhrms?\b/g, "hrms")
+    .replace(/\bapplicant tracking systems?\b/g, "ats");
+  return skills.filter(skill => {
+    const label = skill.toLowerCase().replace(/^react(?:\.js|js)$/, "react").replace(/^nodejs$/, "node.js");
+    const token = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp("(?:^|[^\\w+#])" + token + "(?=$|[^\\w+#])", "i").test(work);
+  });
+}
+
+function coreJobDescription(description) {
+  const heading = /\b(?:what you(?:'ll| will) do|what you bring|key responsibilities|minimum qualifications|basic qualifications|required qualifications|qualifications and skills|responsibilities\s*:|requirements\s*:)/i;
+  const start = description.search(heading);
+  const work = start >= 0 ? description.slice(start) : description;
+  return work.split(/\b(?:nice to have|preferred qualifications|bonus points|desirable skills|what we offer|benefits and perks|equal opportunity employer)\b/i)[0];
+}
+
+const SOFTWARE_SKILL = /\b(?:react|typescript|javascript|node(?:\.js|js)|python|java|c\+\+|angular|django|fastapi|next\.js|spring boot|postgresql|mysql|mongodb|docker|kubernetes|css|html|software development|rest(?:ful)? api|testing|vite|git)\b/i;
+const HR_SKILL = /\b(?:recruitment|recruiting|talent acquisition|candidate sourcing|screening|interview coordination|employee relations|hris|hrms|ats|onboarding|payroll|workday|hr operations|human resources|compensation|benefits|statutory compliance)\b/i;
+
+function matchesCareerProfile(title, description, criteria) {
+  const work = coreJobDescription(description);
+  const matching = jobSkills(criteria.skills, work);
+  if (!criteria.skills.length) return { accepted: !criteria.titles.length || criteria.titles.some(role => matchesRole(title, role)), matching, score: 0 };
+  // Use the most recent dated role to identify the skill family. A job can
+  // qualify under a different title, but a passing mention of a secondary
+  // skill (for example onboarding in legal work) is insufficient.
+  const recent = criteria.experience?.roles[0]?.title ?? "";
+  const hr = /\b(?:hr|human resources?|recruit\w*|talent acquisition|people operations)\b/i.test(recent);
+  const software = /\b(?:engineer|developer|full[ -]?stack|front[ -]?end|back[ -]?end)\b/i.test(recent);
+  const specialised = matching.filter(skill => hr ? HR_SKILL.test(skill) : software ? SOFTWARE_SKILL.test(skill)
+    : !/^(?:excel|microsoft\s+(?:excel|office)|communication|git|sql|agile|teamwork|problem solving|leadership|onboarding|stakeholder management)$/i.test(skill));
+  const hrWork = !hr || /\b(?:recruit(?:ing|ment)|talent acquisition|human resources?|employee relations|hr operations|hris|people operations)\b/i.test(work);
+  const softwareWork = !software || /\b(?:develop(?:ing|ment)|engineer(?:ing)?|build(?:ing)?|implement(?:ing|ation)?|maintain(?:ing)?|code|coding)\b/i.test(work);
+  return { accepted: specialised.length >= 2 || (specialised.length === 1 && hrWork && softwareWork &&
+      (matching.length >= 2 || /\b(?:react|typescript|node(?:\.js|js)|java|python|recruitment|talent acquisition|hris)\b/i.test(specialised[0]))),
+    matching, score: specialised.length * 3 + matching.length };
+}
+
+function feedCandidate(row, provider, slug, employer, now) {
+  if (provider === "ashby" && row.isListed === false) return null;
+  let link = careerLink(provider === "greenhouse"
+    ? "https://job-boards.greenhouse.io/" + slug + "/jobs/" + row.id
+    : provider === "lever" ? row.hostedUrl : row.jobUrl);
+  if (!link || link.provider !== provider || link.slug !== slug) return null;
+  const location = provider === "greenhouse" ? row.location?.name : provider === "lever"
+    ? (row.categories?.allLocations?.join(", ") || row.categories?.location)
+    : [row.location, ...(row.secondaryLocations ?? []).map(place => place.location)].filter(Boolean).join(", ");
+  const description = visibleText(clean(provider === "greenhouse" ? row.content : row.descriptionPlain));
+  return {
+    link, employer, title: clean(provider === "lever" ? row.text : row.title), description, location: clean(location),
+    date: provider === "greenhouse" ? postingDate(row.first_published, now) : null,
+    apply: careerLink(row.applyUrl),
+  };
+}
+
+function matchingApplicationForm(html) {
+  for (const [, attributes, fields] of html.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)) {
+    if (/\b(?:application|apply|greenhouse)\b/i.test(attributes) &&
+        /\b(?:email|first[_-]?name|resume|résumé|type=["']file)/i.test(fields) &&
+        /\btype\s*=\s*["']submit["']/i.test(fields) &&
+        !/<button\b[^>]*(?:\sdisabled(?:\s|=|>)|aria-disabled=["']true["'])[^>]*>\s*(?:submit|apply)/i.test(fields)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function openCareerPage(link, budget) {
+  const visited = new Set();
+  for (let redirects = 0; redirects <= 3; redirects++) {
+    visited.add(link.url);
+    const response = await careerResponse(link.url, "text/html", budget);
+    if (![301, 302, 303, 307, 308].includes(response.status)) return readCareerPage(response, link);
+    const destination = response.headers.get("location");
+    await response.body?.cancel();
+    const next = destination && careerLink(new URL(destination, link.url).href);
+    if (!next || next.key !== link.key || visited.has(next.url)) break;
+    link = next;
+  }
+  return { status: "link_unverified" };
+}
+
+async function readCareerPage(response, link) {
+  if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) {
+    await response.body?.cancel();
+    return { status: [404, 410].includes(response.status) ? "closed" : "link_unverified" };
+  }
+  const html = await readHTML(response, 1500000);
+  if (!html) return { status: "link_unverified" };
+  const schema = publicJobSchema(html);
+  const text = visibleText(html);
+  if (jobUnavailable(schema, [text], Math.floor(Date.now() / 1000)) ||
+      /\b(?:job not found|opening not found|this job is no longer available)\b/i.test(text)) return { status: "closed" };
+  const canonical = schema?.url ?? schema?.mainEntityOfPage?.["@id"];
+  if (canonical && careerLink(new URL(canonical, link.url).href)?.key !== link.key) return { status: "link_unverified" };
+  return { link, html, schema, text };
+}
+
+async function verifyCareerCandidate(candidate, criteria, now, budget) {
+  try {
+    const page = await openCareerPage(candidate.link, budget);
+    if (page.status) return page;
+    const { schema, link, text, html } = page;
+    const company = clean(schema?.hiringOrganization?.name) || candidate.employer;
+    const title = clean(schema?.title) || candidate.title;
+    const locations = placesFromSchema(schema);
+    const location = locations.join(", ") || candidate.location;
+    // Greenhouse's first_published is tied to this requisition in the live
+    // employer feed. Other providers still need an original date on the live page.
+    const liveDate = postingDate(schema?.originalDatePosted ?? (link.provider === "ashby" ? null : schema?.datePosted), now);
+    if (!schema?.originalDatePosted && !candidate.date && /\breposted\s+(?:on|today|\d+\s+\w+s?\s+ago)\b/i.test(text)) {
+      return { status: "date_unverified" };
+    }
+    const original = candidate.date && (!liveDate || candidate.date.seconds > liveDate.seconds) ? candidate.date : liveDate;
+    if (!original) return { status: "date_unverified" };
+    if (original.seconds >= JOB_WINDOW_SECONDS) return { status: "stale" };
+    if (!company || !title || !inCareerCities(location ?? "", criteria.cities)) return { status: "location_or_identity_unverified" };
+    const description = typeof schema?.description === "string" ? visibleText(schema.description) : candidate.description || "";
+    if (jobUnavailable(schema, [description], now)) return { status: "closed" };
+    const fit = matchesCareerProfile(title, description, criteria);
+    if (!fit.accepted) return { status: "skill_mismatch" };
+    let apply = matchingApplicationForm(html) ? link.url : null;
+    const action = applicationAction(html);
+    const target = action?.href ? careerLink(new URL(action.href, link.url).href) : candidate.apply;
+    if (!apply && target?.key === link.key && target.url !== link.url && budget.remaining > 0) {
+      const additional = await openCareerPage(target, budget);
+      if (!additional.status && matchingApplicationForm(additional.html)) apply = additional.link.url;
+    }
+    if (!apply) return { status: "application_unverified" };
+    const experience = requiredExperience(schema, link.board ?? { domain: link.provider },
+      new URL(link.url), title, [description]);
+    const employment = coreJobDescription(description);
+    const fullTimeOnly = /\b(?:\d+(?:\.\d+)?(?:\s*[-–]\s*\d+)?\s*\+?\s*years?\s+(?:of\s+)?full[ -]time|internships? (?:do not|won.t) count)\b/i.test(employment);
+    const matchedRoles = criteria.experience?.roles.filter(role => matchesRole(title, role.title) || matchesRole(role.title, title)) ?? [];
+    const roleMonths = matchedRoles.length === 1
+      ? (fullTimeOnly ? matchedRoles[0].full_time_months : matchedRoles[0].months) : undefined;
+    const years = fullTimeOnly ? (roleMonths ?? criteria.experience?.full_time_months) / 12
+      : criteria.years ?? (roleMonths ?? criteria.experience?.total_months) / 12;
+    const tooLittle = experience.minimum !== null && years < experience.minimum;
+    const tooMuch = experience.maximum !== null && years > experience.maximum;
+    if (Number.isFinite(years) && (tooLittle || tooMuch)) return { status: "experience_mismatch" };
+    return { status: "verified", key: link.key, job: {
+      job_title: title, company, location, job_board: link.board?.name ?? company,
+      listing_url: link.url, apply_link: apply, posting_date: original.date, posting_age: original.date,
+      age_seconds: original.seconds, date_source: original === candidate.date ? "employer_first_published" : "live_jobposting",
+      has_application_evidence: true, required_experience: experience.label,
+      minimum_years: experience.minimum, maximum_years: experience.maximum, matching_skills: fit.matching,
+      description: description.slice(0, 700) || null, recruiter_email: recruiterEmail(description), fit_score: fit.score,
+      experience_match: experience.minimum === null || !Number.isFinite(years) ? "unverified" : "matches_years",
+    } };
+  } catch {
+    return { status: "link_unverified" };
+  }
+}
+
+function careerCriteria(args) {
+  const months = value => Number.isInteger(value) && value >= 0 && value <= 65 * 12;
+  const raw = args.experience;
+  const experience = raw && months(raw.total_months) && months(raw.full_time_months) && months(raw.internship_months)
+    ? { ...raw, roles: Array.isArray(raw.roles) ? raw.roles.slice(0, 10).filter(role =>
+      typeof role?.title === "string" && role.title.length <= 70 && months(role.months) && months(role.full_time_months)) : [] } : null;
+  return { titles: listInput(args.titles ?? [], 3, 70), skills: listInput(args.skills ?? [], 20, 45),
+    years: Number.isFinite(args.years_experience) && args.years_experience >= 0 && args.years_experience <= 65
+      ? args.years_experience : undefined,
+    experience, cities: selectedCareerCities(args.location) };
+}
+
+async function careerSearch(args) {
+  const criteria = careerCriteria(args);
+  if (!criteria.skills.length && !criteria.titles.length) throw new Error("Enter skills or a job title to search.");
+  const now = Math.floor(Date.now() / 1000);
+  const budget = { remaining: 45 };
+  const results = await Promise.allSettled(CAREER_FEEDS.map(async ([provider, slug, employer]) => {
+    const candidates = await employerCandidates(provider, slug, employer, now, budget);
+    return candidates.flatMap(candidate => {
+      if ((candidate.location && !inCareerCities(candidate.location, criteria.cities) &&
+          !/^(?:india|karnataka)$/i.test(candidate.location)) || candidate.date?.seconds >= JOB_WINDOW_SECONDS) return [];
+      const fit = matchesCareerProfile(candidate.title ?? "", candidate.description ?? "", criteria);
+      return fit.accepted || !candidate.description ? [{ ...candidate, score: fit.score }] : [];
+    }).sort((a, b) => b.score - a.score || Number(Boolean(b.date)) - Number(Boolean(a.date)));
+  }));
+  // One public listing check per employer first. Leave room for redirects,
+  // application-page reads and the single retry within the Worker request limit.
+  const queues = results.flatMap(result => result.status === "fulfilled" && result.value.length ? [result.value] : []);
+  const eligible = queues.reduce((sum, queue) => sum + queue.length, 0);
+  const sample = [];
+  while (sample.length < 11 && queues.some(queue => queue.length)) {
+    for (const queue of queues) if (queue.length && sample.length < 11) sample.push(queue.shift());
+  }
+  const checked = await Promise.all(sample.map(candidate => verifyCareerCandidate(candidate, criteria, now, budget)));
+  const unique = new Map(checked.filter(result => result.job).map(result => [result.key, result.job]));
+  const ranked = [...unique.values()].sort((a, b) => Number(a.age_seconds >= 86400) - Number(b.age_seconds >= 86400) ||
+    b.fit_score - a.fit_score || a.age_seconds - b.age_seconds);
+  const limit = Number.isInteger(args.limit) && args.limit >= 1 && args.limit <= 20 ? args.limit : 10;
+  const window = [24, 72, 96].find(hours => ranked.filter(job => job.age_seconds < hours * 3600).length >= limit) ?? 96;
+  const relevant = ranked.filter(job => job.age_seconds < window * 3600);
+  const count = status => checked.filter(result => result.status === status).length;
+  return { jobs: relevant.slice(0, limit), recommended: relevant.slice(0, limit),
+    recommended_count: relevant.length, matching_count: relevant.length, window_hours: window,
+    searched_employers: CAREER_FEEDS.flatMap((feed, i) => results[i].status === "fulfilled" ? [feed[2]] : []),
+    partial_errors: CAREER_FEEDS.flatMap((feed, i) => results[i].status === "rejected" ? [{ company: feed[2] }] : []),
+    city_counts: Object.fromEntries(criteria.cities.map(city => [city, relevant.filter(job => inCareerCities(job.location, [city])).length])),
+    eligible_candidates: eligible, checked_candidates: checked.length, unchecked_candidate_count: eligible - checked.length,
+    date_unverified_count: count("date_unverified"), application_unverified_count: count("application_unverified"),
+    link_unverified_count: count("link_unverified"), experience_mismatch_count: count("experience_mismatch") };
+}
+
+async function checkCareerLink(args) {
+  const link = careerLink(args.url);
+  if (!link) return { status: "unsupported_link" };
+  const now = Math.floor(Date.now() / 1000);
+  const criteria = careerCriteria({ location: args.location });
+  const budget = { remaining: 7 };
+  let candidate = { link };
+  if (link.provider === "greenhouse") {
+    try {
+      const id = link.id;
+      const row = await careerJSON("https://boards-api.greenhouse.io/v1/boards/" + link.slug + "/jobs/" + id, 450000, budget);
+      if (String(row.id) === id) {
+        candidate = feedCandidate(row, "greenhouse", link.slug,
+          CAREER_FEEDS.find(feed => feed[1] === link.slug)?.[2], now) ?? { link };
+        candidate.link = link;
+      }
+    } catch { /* The official listing can still supply its own evidence. */ }
+  }
+  const result = await verifyCareerCandidate(candidate, criteria, now, budget);
+  if (result.job && Array.isArray(args.skills)) {
+    result.job.matching_skills = jobSkills(listInput(args.skills, 20, 45), result.job.description ?? "");
+  }
+  return result;
+}
+
 const RESUME_ASSETS = {};
 const SEARCH_PAGE = `<!doctype html>
 <html lang="en">
@@ -742,7 +1120,7 @@ const SEARCH_PAGE = `<!doctype html>
 main{width:min(100% - 2rem,720px);margin:0 auto;padding:clamp(2rem,7vw,4.75rem) 0 3rem}
 header{margin-bottom:1.75rem}h1,h2,h3,p{margin:0}h1{font-family:Georgia,serif;font-size:clamp(2.45rem,8vw,4.4rem);font-weight:500;line-height:1.03;letter-spacing:-.055em}header p{margin-top:.65rem;max-width:52ch;color:var(--muted)}
 form,.job{background:var(--white);border:1px solid var(--line);border-radius:.8rem;padding:clamp(1rem,4vw,1.6rem)}form{display:grid;gap:1rem}label{display:block;font-weight:650;margin-bottom:.25rem}.hint,.meta{color:var(--muted);font-size:.95rem}
-input,textarea,button{font:inherit}input[type=file]{background:#f8fbf7}input[type=file]::file-selector-button{font:inherit;font-weight:650;border:0;border-radius:.35rem;background:#e0eee3;color:var(--ink);padding:.32rem .6rem;margin-right:.6rem;cursor:pointer}input,textarea{display:block;width:100%;border:1px solid #80988b;border-radius:.45rem;padding:.6rem .7rem;color:var(--ink);background:#fff}textarea{min-height:5.75rem;resize:vertical}button{min-height:46px;border-radius:.48rem;padding:.55rem 1rem;cursor:pointer;font-weight:700}
+input,textarea,select,button{font:inherit}input[type=file]{background:#f8fbf7}input[type=file]::file-selector-button{font:inherit;font-weight:650;border:0;border-radius:.35rem;background:#e0eee3;color:var(--ink);padding:.32rem .6rem;margin-right:.6rem;cursor:pointer}input,textarea,select{display:block;width:100%;border:1px solid #80988b;border-radius:.45rem;padding:.6rem .7rem;color:var(--ink);background:#fff}textarea{min-height:5.75rem;resize:vertical}button{min-height:46px;border-radius:.48rem;padding:.55rem 1rem;cursor:pointer;font-weight:700}
 .primary{background:var(--green);border:1px solid var(--green);color:white}.secondary{margin-top:.55rem;background:white;border:1px solid #80988b;color:var(--ink)}button:disabled{opacity:.65;cursor:wait}
 .grid{display:grid;grid-template-columns:1fr 1fr;gap:.8rem}details{border-top:1px solid var(--line);padding-top:.75rem}summary{cursor:pointer;font-weight:650}details p{margin:.4rem 0 .6rem}
 :focus-visible{outline:3px solid #ac6d23;outline-offset:3px}a{color:var(--green);font-weight:650;overflow-wrap:anywhere}#status{margin:1rem 0}.job{margin:.65rem 0}.job p,.job a{margin-top:.4rem}.job h3{font-size:1.08rem}h2{font-size:1.25rem;margin:1.1rem 0 .5rem}
@@ -750,17 +1128,18 @@ input,textarea,button{font:inherit}input[type=file]{background:#f8fbf7}input[typ
 </style>
 </head>
 <body><main>
-<header><h1>Bengaluru Jobs</h1><p>Search recent openings across 10 job boards. Results prioritize verified openings posted in the last 24 hours.</p></header>
+<header><h1>Bengaluru Jobs</h1><p>Search Bengaluru and Hubballi company careers by skill. Results prioritize verified openings posted in the last 24 hours.</p></header>
 <form id="search-form">
   <div><label for="resume-file">Upload résumé</label><input id="resume-file" type="file" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" aria-describedby="file-hint file-status">
-  <p class="hint" id="file-hint">PDF, Word (.docx), or text. Up to 8 MB. If a job title can be read, the search starts automatically.</p>
+  <p class="hint" id="file-hint">PDF, Word (.docx), or text. Up to 8 MB. When skills or a job title can be read, the search starts automatically.</p>
   <p class="hint" id="file-status" role="status"></p></div>
-  <div><label for="roles">Job titles</label><input id="roles" required maxlength="210" placeholder="Full Stack Developer, Backend Developer" aria-describedby="roles-hint"><p class="hint" id="roles-hint">Enter up to three titles, separated by commas.</p></div>
+  <div><label for="roles">Job titles</label><input id="roles" maxlength="210" placeholder="Full Stack Developer, Backend Developer" aria-describedby="roles-hint"><p class="hint" id="roles-hint">Optional when skills are provided. Enter up to three titles.</p></div>
   <div><label for="skills">Skills <span class="hint">(optional)</span></label><input id="skills" maxlength="900" placeholder="React, Node.js, TypeScript"></div>
   <div class="grid">
-    <div><label for="city">Location</label><input id="city" required maxlength="45" value="Bengaluru"></div>
-    <div><label for="years">Relevant years <span class="hint">(optional)</span></label><input id="years" type="number" min="0" max="65" step="any" inputmode="decimal" placeholder="3" aria-describedby="years-hint"><p class="hint" id="years-hint">Leave blank to search all experience levels, or enter years to filter.</p></div>
+    <div><label for="city">Location</label><select id="city"><option value="both">Bengaluru and Hubballi</option><option>Bengaluru</option><option>Hubballi</option></select></div>
+    <div><label for="years">Override experience in years <span class="hint">(optional)</span></label><input id="years" type="number" min="0" max="65" step="any" inputmode="decimal" placeholder="3" aria-describedby="years-hint"><p class="hint" id="years-hint">Leave blank to use the résumé estimate when dated roles are available.</p></div>
   </div>
+  <p class="hint" id="experience-summary" role="status"></p>
   <details>
     <summary>Use résumé text</summary>
     <p class="hint">Paste your résumé to fill the form and search. The résumé text stays in this browser tab.</p>
@@ -768,12 +1147,20 @@ input,textarea,button{font:inherit}input[type=file]{background:#f8fbf7}input[typ
     <button type="button" class="secondary" id="extract">Use this résumé</button>
     <p class="hint" id="resume-status" role="status"></p>
   </details>
-  <button type="submit" class="primary" id="submit">Search job boards</button>
+  <button type="submit" class="primary" id="submit">Search company careers</button>
+</form>
+<form id="job-link-form">
+  <div><label for="job-link">Check a job link</label><input id="job-link" type="url" maxlength="1500" required placeholder="https://…" aria-describedby="job-link-hint">
+  <p class="hint" id="job-link-hint">Paste a public job-detail link from a supported portal or career feed.</p></div>
+  <button id="check-link" type="submit" class="secondary">Verify job link</button>
+  <p id="job-link-status" role="status"></p>
+  <section id="job-link-result"></section>
 </form>
 <p id="status" role="status" aria-live="polite"></p>
 <section id="results" aria-label="Job search results"></section>
 </main>
 <script>
+${estimateResumeExperience.toString()}
 const roles = document.getElementById("roles");
 const skills = document.getElementById("skills");
 const city = document.getElementById("city");
@@ -959,22 +1346,30 @@ function fillCriteria(input) {
   skills.value = uniqueLabels([...document.skills, ...suggestedSkills]).slice(0, 20).join(", ");
 }
 
+let resumeExperience;
 function applyResume(text, note) {
   fillCriteria(text);
-  if (roles.value && city.value.trim() && form.checkValidity()) {
-    note.textContent = "Résumé read. Searching with the job titles and skills shown below.";
+  resumeExperience = estimateResumeExperience(text);
+  years.value = "";
+  const experienceLabel = resumeExperience.total_months
+    ? resumeExperience.total_months + " months total · " + resumeExperience.full_time_months +
+      " months full-time · " + resumeExperience.internship_months + " months internship." : "No dated work history could be estimated.";
+  document.getElementById("experience-summary").textContent = experienceLabel +
+    (resumeExperience.needs_review ? " Some dates need review. You can enter an override above." : "");
+  if ((roles.value || skills.value) && city.value.trim() && form.checkValidity()) {
+    note.textContent = "Résumé read. Searching with the skills and experience shown below.";
     form.requestSubmit();
     return;
   }
   const missing = [];
-  if (!roles.value) missing.push("job title");
+  if (!roles.value && !skills.value) missing.push("skills or a job title");
   if (!city.value.trim()) missing.push("location");
   if (!missing.length) {
     note.textContent = "Résumé read. Check the highlighted search fields.";
     form.reportValidity();
     return;
   }
-  note.textContent = "Résumé read. Fill in " + missing.join(", ") + " below, then tap Search job boards.";
+  note.textContent = "Résumé read. Fill in " + missing.join(", ") + " below, then tap Search company careers.";
 }
 
 document.getElementById("extract").addEventListener("click", () => {
@@ -1098,21 +1493,22 @@ form.addEventListener("submit", async event => {
   if (loadingFile || searching) return;
   const titles = split(roles.value);
   const tags = split(skills.value);
-  if (!titles.length || titles.length > 3 || titles.some(title => title.length > 70)) {
-    status.textContent = "Enter one to three job titles, each 70 characters or fewer.";
+  if ((!titles.length && !tags.length) || titles.length > 3 || titles.some(title => title.length > 70)) {
+    status.textContent = "Enter skills or up to three job titles, each 70 characters or fewer.";
     return;
   }
   if (tags.length > 20 || tags.some(tag => tag.length > 45)) {
     status.textContent = "Enter up to 20 skills, each 45 characters or fewer.";
     return;
   }
-  const criteria = { titles, skills: tags, location: city.value.trim() };
+  const criteria = { source: "careers", titles, skills: tags, location: city.value.trim() };
+  if (resumeExperience?.total_months) criteria.experience = resumeExperience;
   if (years.value !== "") criteria.years_experience = Number(years.value);
   searching = true;
   submit.disabled = true;
   resumeInput.disabled = true;
   results.replaceChildren();
-  status.textContent = "Searching the job boards…";
+  status.textContent = "Searching company career feeds…";
   try {
     const response = await fetch("/search", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(criteria) });
     const data = await response.json();
@@ -1123,8 +1519,10 @@ form.addEventListener("submit", async event => {
     if (data.date_unverified_count) status.textContent += " Hidden " + data.date_unverified_count + " without a confirmed posting date.";
     if (data.link_unverified_count || data.application_unverified_count) status.textContent += " Some listings could not be verified on their job boards.";
     if (data.experience_mismatch_count) status.textContent += " Skipped " + data.experience_mismatch_count + " with a different experience requirement.";
-    if (data.partial_errors?.length) status.textContent += " Some board searches could not be completed.";
-    if (data.unchecked_candidate_count) status.textContent += " Some indexed candidates were outside the verification limit.";
+    if (data.city_counts) status.textContent += " " + Object.entries(data.city_counts).map(([city, count]) => city + " " + count).join(" · ") + ".";
+    if (data.searched_employers) status.textContent += " " + data.searched_employers.length + " employer feeds responded.";
+    if (data.partial_errors?.length) status.textContent += " Some career feeds could not be read.";
+    if (data.unchecked_candidate_count) status.textContent += " Some candidates were outside the verification limit.";
     showJobs("Verified recent matches", data.recommended);
     if (data.experience_unverified?.length) {
       const hidden = element("details", "");
@@ -1152,6 +1550,37 @@ form.addEventListener("submit", async event => {
     submit.disabled = false;
   }
 });
+document.getElementById("job-link-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = document.getElementById("check-link");
+  const status = document.getElementById("job-link-status");
+  const result = document.getElementById("job-link-result");
+  button.disabled = true;
+  result.replaceChildren();
+  status.textContent = "Checking the original posting and application…";
+  try {
+    const response = await fetch("/check-link", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url: document.getElementById("job-link").value.trim(), location: city.value, skills: split(skills.value) }) });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error ?? "Could not check the link.");
+    const messages = {
+      verified: "Posting date and application verified.",
+      unsupported_link: "Paste a direct job-detail link from a supported career feed or job board.",
+      closed: "The job is closed or the listing is no longer available.",
+      stale: "The original posting date falls outside the last 96 hours.",
+      date_unverified: "The original posting date could not be confirmed.",
+      link_unverified: "The link could not be verified as the same live job.",
+      application_unverified: "The employer’s working application could not be confirmed.",
+      location_or_identity_unverified: "The live page did not confirm the job identity or a selected work location.",
+    };
+    status.textContent = messages[data.status] ?? "This listing could not be verified.";
+    if (data.job) showJobs("Verified job", [data.job], result);
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 </script></body></html>`;
 
 export default {
@@ -1173,7 +1602,7 @@ export default {
         },
       });
     }
-    if (path === "/search") {
+    if (path === "/search" || path === "/check-link") {
       if (request.method !== "POST") return new Response(null, { status: 405, headers: { Allow: "POST" } });
       const json = (value, status = 200) =>
         Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
@@ -1185,7 +1614,8 @@ export default {
         const body = await request.text();
         if (body.length > 4096) return json({ error: "Use short job titles and skill names." }, 413);
         const args = JSON.parse(body);
-        return json(await searchResume(env, args));
+        if (path === "/check-link") return json(await checkCareerLink(args));
+        return json(args.source === "careers" ? await careerSearch(args) : await searchResume(env, args));
       } catch (error) {
         return json({ error: error instanceof SyntaxError ? "Enter valid search criteria." : error.message }, 400);
       }
@@ -1208,7 +1638,7 @@ export default {
     switch (message.method) {
       case "server/discover":
         return rpc(id, { supportedVersions: [VERSION], capabilities: { tools: {} }, serverInfo: SERVER,
-          instructions: "For job requests with a résumé, extract the candidate's job criteria and call find_jobs_for_resume across all boards by default." });
+          instructions: "For job requests with a résumé, extract the candidate's job criteria and call find_jobs_for_resume for company career feeds by default. Use check_job_link for a pasted public listing." });
       case "initialize":
         return rpc(id, {
           protocolVersion: ["2025-03-26", "2025-06-18", "2025-11-25", VERSION].includes(message.params?.protocolVersion)
@@ -1218,14 +1648,15 @@ export default {
       case "ping":
         return rpc(id, {});
       case "tools/list":
-        return rpc(id, { tools: [RESUME_SEARCH, LINKEDIN_SEARCH, NAUKRI_SEARCH] });
+        return rpc(id, { tools: [RESUME_SEARCH, LINKEDIN_SEARCH, NAUKRI_SEARCH, CHECK_LINK] });
       case "tools/call": {
         const name = message.params?.name;
         const board = BOARDS.get(name);
-        if (!board && name !== RESUME_SEARCH.name) return rpcError(id, -32602, "Unknown tool.");
+        if (!board && name !== RESUME_SEARCH.name && name !== CHECK_LINK.name) return rpcError(id, -32602, "Unknown tool.");
         const args = message.params.arguments ?? {};
         try {
-          const data = board ? await search(env, args, board) : await searchResume(env, args);
+          const data = board ? await search(env, args, board) : name === CHECK_LINK.name ? await checkCareerLink(args)
+            : args.source === "boards" ? await searchResume(env, args) : await careerSearch(args);
           return rpc(id, { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] });
         } catch (error) {
           return rpc(id, { isError: true, content: [{ type: "text", text: error.message }] });

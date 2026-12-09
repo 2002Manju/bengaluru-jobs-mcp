@@ -221,7 +221,7 @@ test("HTTP MCP initializes, lists existing tools and returns live verification f
   assert.equal(initialized.result.protocolVersion, "2026-07-28");
   assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25" })).result.protocolVersion, "2025-11-25");
   const listed = await rpc("tools/list");
-  assert.equal(listed.result.tools.length, 3);
+  assert.equal(listed.result.tools.length, 4);
   const reply = await rpc("tools/call", { name: "search_live_linkedin_jobs",
     arguments: { keyword: role, location: city } });
   assert.equal(reply.result.structuredContent.jobs[0].listing_url, source);
@@ -246,7 +246,7 @@ test("stdio MCP launcher starts and registers all tools", async t => {
   child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) + "\n");
   const [initialize, listed] = await done;
   assert.equal(initialize.result.serverInfo.version, "1.2.1");
-  assert.equal(listed.result.tools.length, 3);
+  assert.equal(listed.result.tools.length, 4);
 });
 
 test("résumé extraction prioritizes current work over a historical internship", async () => {

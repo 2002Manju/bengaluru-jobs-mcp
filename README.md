@@ -1,6 +1,6 @@
 # Bengaluru Jobs MCP
 
-Search public job listings from ten India job boards. Searches start with the last 24 hours and widen to 72 or 96 hours when needed. Results require an original posting date and an active application option on the live job page. LinkedIn hiring posts can help discover a job, but the linked job listing must pass the same checks. Candidate skills and years of experience are optional.
+Search public company career feeds in Bengaluru and Hubballi using résumé skills. Searches start with the last 24 hours and widen to 72 or 96 hours when needed. A confirmed original posting date and a live application form are required. The website also checks pasted job-detail links from supported career platforms and job portals. The optional legacy job-board searches use Brave.
 
 ## Set up the project once
 
@@ -12,9 +12,9 @@ Search public job listings from ten India job boards. Searches start with the la
    npm ci --omit=optional
    ```
 
-## Get your own Brave Search API key
+## Optional Brave key for legacy job-board searches
 
-Each person signs in with their own Brave Search API account. Local searches use that person's key and Brave plan. Access to the hosted Site or a job board does not supply a key for a local install.
+Company career searches and pasted-link checks use public sources. This key is for the LinkedIn, Naukri, and opt-in legacy job-board searches.
 
 1. Open the [Brave Search API Dashboard](https://api-dashboard.search.brave.com/) and sign up or sign in.
 2. Verify your email if asked. Open **Plans** and activate a Search API plan after checking the current pricing and usage limits. Brave's setup guide says you need a card to activate a plan. [Brave setup guide](https://api-dashboard.search.brave.com/documentation/quickstart)
@@ -106,12 +106,12 @@ Ask the app:
 
 > Use Bengaluru Jobs MCP to find Full Stack Developer jobs in Bengaluru posted in the last four days.
 
-For a résumé search, share the file with the app or tell the coding agent which local résumé to read. Ask it to extract up to three job titles and relevant skills and then call `find_jobs_for_resume`. Tell it which location to use. Experience is optional. The tool receives the extracted criteria. It does not need the résumé file or contact details.
+For a résumé search, share the file with the app or tell the coding agent which local résumé to read. Ask it to extract relevant skills and dated work history, then call `find_jobs_for_resume`. Choose Bengaluru, Hubballi, or both. Internships and full-time work are estimated separately with overlapping months counted once in the total. For pasted jobs, use `check_job_link`.
 
 If the server is missing, check that Node is installed and the script path points to your project folder. If Brave rejects the key, confirm that the key belongs to your own active Search API plan, update `.env`, and restart the app.
 
 ## Hosted Site and mobile
 
-The hosted ChatGPT Site is a separate deployment. It uses the production `BRAVE_SEARCH_API_KEY` stored in Site settings. External viewers open the private Site in a browser after the owner invites their ChatGPT email. The browser reads PDF, DOCX, TXT, or pasted résumé text and sends only the job criteria when searching.
+The hosted ChatGPT Site is a separate deployment. External viewers open the private Site in a browser after the owner invites their ChatGPT email. The browser reads PDF, DOCX, TXT, or pasted résumé text and sends only extracted job criteria and experience estimates when searching. Use the optional experience field to correct an estimate.
 
-Run `npm test` for the search and MCP integration tests. To build the hosted Worker, run `npm ci --ignore-scripts --omit=optional` followed by `npm run build`. Set the hosted key as a production Site secret. The local setup above runs independently of the hosted Site.
+Run `npm test` for the search and MCP integration tests. To build the hosted Worker, run `npm ci --ignore-scripts --omit=optional` followed by `npm run build`. The local setup above runs independently of the hosted Site.
