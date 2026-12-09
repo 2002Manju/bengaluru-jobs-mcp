@@ -561,6 +561,50 @@ function rankJobs(rows, skills, years, limit, unavailable) {
   };
 }
 
+async function verifyPublicListing(job, now) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4500);
+  try {
+    const response = await fetch(job.apply_link, { redirect: "manual", signal: controller.signal, headers: { Accept: "text/html" } });
+    if ([404, 410].includes(response.status)) return { closed: true };
+    if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) return {};
+    const reader = response.body?.getReader();
+    if (!reader) return {};
+    const decoder = new TextDecoder();
+    let html = "", bytes = 0;
+    try {
+      while (bytes < 1500000) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        html += decoder.decode(value, { stream: true });
+      }
+    } finally { await reader.cancel().catch(() => {}); }
+    const schemas = [];
+    for (const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+      try { schemas.push(JSON.parse(match[1])); } catch {}
+    }
+    const schema = postingSchema({ schemas });
+    if (!schema || !matchesRole(clean(schema.title), job.job_title)) return {};
+    const places = [].concat(schema.jobLocation ?? []).map(item => clean(item?.address?.addressLocality)).filter(Boolean);
+    if (!places.length || !includesTerms(places.join(" "), terms(job.search_location))) return {};
+    const employer = clean(schema.hiringOrganization?.name);
+    if (job.company && employer && companyKey(job.company) !== companyKey(employer)) return {};
+    const description = clean(String(schema.description ?? "").replace(/<[^>]*>/g, " "));
+    if (jobUnavailable(schema, [description], now)) return { closed: true };
+    const timing = listingDate([], {}, now, schema.datePosted);
+    if (timing.seconds === null) return {};
+    if (timing.seconds >= JOB_WINDOW_SECONDS) return { stale: true };
+    if (!applicationEvidence(schema, [description], false)) return {};
+    return { job: { ...job, company: employer || job.company, location: places.join(", "),
+      posting_age: timing.age, age_seconds: Math.max(timing.seconds, job.age_seconds ?? 0),
+      has_application_evidence: true, date_source: "live_jobposting",
+      description: description.slice(0, 700) || job.description,
+      evidence: job.evidence + " " + description } };
+  } catch { return {}; }
+  finally { clearTimeout(timer); }
+}
+
 async function searchResume(env, args) {
   const titles = listInput(args.titles, 3, 70);
   const skills = listInput(args.skills ?? [], 20, 45);
@@ -614,6 +658,24 @@ async function searchResume(env, args) {
     await collect(searches.filter(({ board }) => PORTAL_PRIORITY.has(board.name)), "pd");
     ranked = rankJobs(jobs, skills, years, limit, unavailable);
   }
+  const candidates = [...new Map(jobs.filter(job => job.source_type === "job_listing" &&
+    (job.age_seconds === null || job.age_seconds < JOB_WINDOW_SECONDS))
+    .map(job => [job.apply_link, job])).values()]
+    .sort((a, b) => Number(b.age_seconds !== null) - Number(a.age_seconds !== null))
+    .slice(0, 16);
+  for (let i = 0; i < candidates.length; i += 4) {
+    await Promise.all(candidates.slice(i, i + 4).map(async job => {
+      const checked = await verifyPublicListing(job, now);
+      if (checked.closed) unavailable.add(listingKey(job.apply_link));
+      if (checked.stale) {
+        for (const row of jobs) if (row.apply_link === job.apply_link) row.age_seconds = JOB_WINDOW_SECONDS;
+      }
+      if (checked.job) {
+        for (const row of jobs) if (row.apply_link === job.apply_link) Object.assign(row, checked.job);
+      }
+    }));
+  }
+  ranked = rankJobs(jobs, skills, years, limit, unavailable);
   if (!searched.size) throw new Error(errors[0]?.error ?? "The job board search failed.");
   const fallback = ranked.recommended_count === 0;
   return {
