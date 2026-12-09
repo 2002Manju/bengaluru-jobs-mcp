@@ -1,6 +1,6 @@
 # Bengaluru Jobs MCP
 
-Search public job listings from ten India job boards. The résumé search prioritizes LinkedIn jobs and hiring posts, then Naukri, Wellfound, and Foundit. It accepts job titles, skills, location, and optional years of experience. It hides listings without evidence of a posting date within four days and excludes known closed or expired listings.
+Search public job listings from ten India job boards. Searches start with the last 24 hours and widen to 72 or 96 hours when needed. Results require an original posting date and an active application option on the live job page. LinkedIn hiring posts can help discover a job, but the linked job listing must pass the same checks. Candidate skills and years of experience are optional.
 
 ## Set up the project once
 
@@ -114,4 +114,4 @@ If the server is missing, check that Node is installed and the script path point
 
 The hosted ChatGPT Site is a separate deployment. It uses the production `BRAVE_SEARCH_API_KEY` stored in Site settings. External viewers open the private Site in a browser after the owner invites their ChatGPT email. The browser reads PDF, DOCX, TXT, or pasted résumé text and sends only the job criteria when searching.
 
-To build the hosted Worker, run `npm ci --ignore-scripts --omit=optional` followed by `npm run build`. Set the hosted key as a production Site secret. The local setup above runs independently of the hosted Site.
+Run `npm test` for the search and MCP integration tests. To build the hosted Worker, run `npm ci --ignore-scripts --omit=optional` followed by `npm run build`. Set the hosted key as a production Site secret. The local setup above runs independently of the hosted Site.

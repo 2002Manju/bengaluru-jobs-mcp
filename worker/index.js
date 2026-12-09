@@ -1,8 +1,9 @@
 const VERSION = "2026-07-28";
+const MCP_PROTOCOL = "2025-11-25";
 const SERVER = { name: "bengaluru-jobs", version: "1.2.1" };
 const RESUME_SEARCH = {
   name: "find_jobs_for_resume",
-  description: "Default tool for résumé-based job search. When the user uploads or selects a résumé and asks for jobs, read it in ChatGPT, extract up to three relevant job titles and evidenced skills and experience, then call this tool. Searches ten India job boards. Prioritizes LinkedIn listings and hiring posts, Naukri, Wellfound, and Foundit. Filters by stated experience and skips duplicate listings. Send only the extracted job criteria. Use the selected résumé if several were uploaded.",
+  description: "Default tool for résumé-based job search. When the user uploads or selects a résumé and asks for jobs, read it in ChatGPT, extract up to three relevant job titles and evidenced skills and experience, then call this tool. Searches ten India job boards. Prioritizes verified jobs from the last 24 hours and can expand to 72 or 96 hours. Filters by stated experience and skips duplicate listings. Send only the extracted job criteria. Use the selected résumé if several were uploaded.",
   inputSchema: {
     type: "object", additionalProperties: false, required: ["titles"],
     properties: {
@@ -51,7 +52,7 @@ const BOARDS = new Map([
 ]);
 
 const RESUME_BOARDS = [
-  { name: "LinkedIn", domain: "linkedin.com", site: "in.linkedin.com", path: /^\/jobs\/view\/[^/]+\/?$/ },
+  { name: "LinkedIn", domain: "linkedin.com", site: "linkedin.com/jobs/view", path: /^\/jobs\/view\/[^/]+\/?$/ },
   { name: "Naukri", domain: "naukri.com", path: /^\/job-listings-[^/]+-\d+\/?$/ },
   { name: "Indeed India", domain: "indeed.com", site: "in.indeed.com", path: /^\/viewjob\/?$/ },
   { name: "Foundit", domain: "foundit.in", path: /^\/job\/[^/]+-\d+\/?$/ },
@@ -67,7 +68,7 @@ const PORTAL_PRIORITY = new Map([
   ["LinkedIn", 0], ["Naukri", 1], ["Wellfound", 2], ["Foundit", 3],
 ]);
 const LINKEDIN_POSTS = {
-  name: "LinkedIn", domain: "linkedin.com", site: "linkedin.com", type: "hiring_post",
+  name: "LinkedIn", domain: "linkedin.com", site: "linkedin.com/posts", type: "hiring_post",
   path: /^\/(?:posts\/[^/]+(?:-activity-|_activity-)\d+(?:-[^/]*)?|feed\/update\/urn:li:activity:\d+)\/?$/,
 };
 
@@ -87,24 +88,6 @@ function clean(value) {
     .replace(/&(?:amp|lt|gt|quot|apos|nbsp);/g, entity =>
       ({ "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&apos;": "'", "&nbsp;": " " })[entity])
     .replace(/\s+/g, " ").trim() : "";
-}
-
-function listing(value, domain) {
-  try {
-    const url = new URL(value);
-    if (url.protocol !== "https:" || url.username || url.password ||
-        !(url.hostname === domain || url.hostname.endsWith("." + domain))) return null;
-    const path = domain === "linkedin.com"
-      ? /^\/jobs\/view\/(?:[^/]+-)?(\d+)\/?$/
-      : /^\/job-listings-[^/]+-(\d+)\/?$/;
-    const id = url.pathname.match(path)?.[1];
-    if (!id) return null;
-    const href = domain === "linkedin.com"
-      ? `https://www.linkedin.com/jobs/view/${id}/` : `https://www.naukri.com${url.pathname}`;
-    return { id, href };
-  } catch {
-    return null;
-  }
 }
 
 const JOB_WINDOW_SECONDS = 4 * 86400;
@@ -133,120 +116,50 @@ function jobUnavailable(schema, snippets, now) {
   return Number.isFinite(until) && until <= now * 1000;
 }
 
-function applicationEvidence(schema, snippets, post) {
-  if (!post && (schema?.directApply === true || Number.isFinite(Date.parse(clean(schema?.validThrough))))) return true;
-  const pattern = post
-    ? /\b(?:apply|send (?:your |a )?(?:resume|résumé|cv)|share (?:your |a )?(?:resume|résumé|cv)|dm (?:me|us))\b/i
-    : /\b(?:apply now|quick apply|easy apply|apply here|apply by\s+\d|apply on (?:company website|employer site)|apply for (?:this role|this job|this position))\b/i;
-  return snippets.some(snippet => pattern.test(snippet));
-}
-
-function indexFetchTime(row, now) {
-  if (Number.isInteger(row?.fetched_content_timestamp) && row.fetched_content_timestamp > 0 &&
-      row.fetched_content_timestamp <= now) return row.fetched_content_timestamp;
-  const lastFetched = clean(row?.page_fetched);
-  const parsed = Date.parse(/^\d{4}-\d{2}-\d{2}$/.test(lastFetched) ? lastFetched + "T00:00:00Z" : lastFetched) / 1000;
-  return Number.isFinite(parsed) && parsed > 0 && parsed <= now ? Math.floor(parsed) : null;
-}
-
-const AGE = "(\\d+\\s+(?:seconds?|minutes?|hours?|days?|weeks?|months?|years?)\\s+ago|just now)";
-const UNIT = { second: 1, minute: 60, hour: 3600, day: 86400, week: 604800, month: 2592000, year: 31536000 };
-
-function postingAge(snippets, fetched, now) {
-  const ages = new Map();
-  const crawlTime = Number.isInteger(fetched) && fetched > 0 && fetched <= now ? fetched : null;
-  for (const snippet of snippets) {
-    const card = new RegExp(`\\b${AGE}\\b[\\s.…·|]*(?=(?:be among the first|over\\s+\\d+|\\d+\\+?\\s+applicants?\\b|apply\\s+now\\b))`, "gi");
-    const label = new RegExp("\\b(?:posted|published)\\s*:?\\s*" + AGE + "\\b", "gi");
-    const matches = [...snippet.matchAll(card)];
-    if (/\bposted\s*:?\s*today\b/i.test(snippet)) {
-      const observed = crawlTime ?? now;
-      const sinceMidnightIST = (observed + 19800) % 86400;
-      ages.set("today", { seconds: sinceMidnightIST, scale: 1 });
-    }
-    for (const match of [...matches, ...snippet.matchAll(label)]) {
-      const age = match[1].toLowerCase();
-      const [amount, unit] = age.split(" ");
-      const scale = age === "just now" ? 60 : UNIT[unit.replace(/s$/, "")];
-      ages.set(age, { seconds: age === "just now" ? 0 : Number(amount) * scale, scale });
-    }
-  }
-  if (ages.size !== 1 || crawlTime === null) return { age: null, seconds: null };
-  const [[age, { seconds, scale }]] = ages;
-  const cacheSeconds = now - crawlTime + scale - 1;
-  return { age, seconds: seconds + cacheSeconds };
-}
-
-function filterResults(results, keyword, location, limit, now, board, days) {
-  const roles = terms(keyword);
-  const cities = terms(location);
-  const jobs = new Map();
-  for (const row of results) {
-    const link = listing(row?.url, board.domain);
-    if (!link) continue;
-    const snippets = sourceSnippets(row);
-    const schema = postingSchema(row);
-    if (jobUnavailable(schema, [clean(row.title), ...snippets], now) ||
-        !applicationEvidence(schema, snippets, false)) continue;
-    let title, company, city;
-    if (board.domain === "linkedin.com") {
-      const heading = clean(row.title).split(" | LinkedIn")[0];
-      const at = heading.lastIndexOf(" at ");
-      const employer = at < 0 ? "" : heading.slice(at + 4);
-      title = at < 0 ? heading : heading.slice(0, at);
-      [company, city] = employer.split(/\s+[—–-]\s+/, 2);
-    } else {
-      const heading = clean(row.title).replace(/(?:\s*[|–—-]\s*)?Naukri(?:\.com)?$/i, "");
-      const [role, ...metadata] = heading.split(/\s+[–—-]\s+/);
-      const at = role.lastIndexOf(" at ");
-      title = at < 0 ? role : role.slice(0, at);
-      company = at < 0 ? null : role.slice(at + 4);
-      const cityIndex = metadata.findIndex(value => includesTerms(value, cities));
-      city = metadata[cityIndex];
-      if (!company && cityIndex >= 0 && cityIndex + 1 < metadata.length) {
-        company = metadata[cityIndex + 1];
+function applicationAction(html) {
+  // A live job-specific page must show an application action. An expiry
+  // field, a search snippet, and a link to a login page are insufficient.
+  const action = /<(a|button)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+  for (const [, tag, attributes, content] of html.matchAll(action)) {
+    if (/(?:^|\s)(?:disabled(?:\s|=|$)|aria-disabled\s*=\s*["']true["'])/i.test(attributes)) continue;
+    const label = visibleText(content);
+    if (/^(?:apply(?: now| for (?:this job|this role|this position))?|quick apply|easy apply)$/i.test(label)) {
+      const href = attributes.match(/\bhref\s*=\s*["']([^"']*)["']/i)?.[1];
+      if (!href && tag.toLowerCase() === "button") return { portal: true };
+      if (href && !/^(?:#|javascript:|mailto:)|(?:^|\/)(?:login|signin|authwall)(?:[/?#]|$)/i.test(href)) {
+        return { href: clean(href) };
       }
     }
-    if (!includesTerms(title, roles)) continue;
-    const placeEvidence = board.domain === "naukri.com"
-      ? snippets.join(" ") + " " + link.href : snippets.join(" ");
-    if (!includesTerms(city || placeEvidence, cities)) continue;
-    const { age, seconds } = listingDate(snippets, row, now, schema?.datePosted);
-    if (seconds === null || seconds >= Math.min(days * 86400, JOB_WINDOW_SECONDS)) continue;
-    const previous = jobs.get(link.id);
-    if (previous && (previous.estimated_age_seconds !== null || seconds === null)) continue;
-    jobs.set(link.id, {
-      title, company: company || null, location: city || null,
-      listing_url: link.href,
-      posting_age: age, estimated_age_seconds: seconds,
-      description_excerpt: snippets[0].slice(0, 450) || null,
-    });
   }
-  const values = [...jobs.values()];
-  const recent = values.filter(job => job.estimated_age_seconds !== null && job.estimated_age_seconds < days * 86400)
-    .sort((left, right) => left.estimated_age_seconds - right.estimated_age_seconds);
-  const unknown = values.filter(job => job.estimated_age_seconds === null);
-  return {
-    source: "brave_public_index", job_board: board.domain, window_hours: days * 24, matching_count: recent.length,
-    jobs: recent.slice(0, limit), date_unverified_count: unknown.length, date_unverified: unknown.slice(0, limit),
-    note: "Ages come from indexed job listing text. Check the listing page for current age and availability.",
-  };
+  return null;
 }
 
-async function search(env, args, board) {
-  const keyword = clean(args.keyword ?? "Full Stack Developer");
-  const location = clean(args.location ?? "Bengaluru");
-  const limit = args.limit ?? 10;
-  const days = board.domain === "naukri.com" ? args.days ?? board.days : board.days;
-  if (!Number.isInteger(days) || days < 1 || days > 7) throw new Error("Enter 1 to 7 days.");
-  const role = queryText(keyword);
-  const city = queryCity(location);
-  if (!terms(role).length || !terms(location).length || keyword.length > 120 || location.length > 80 ||
-      !Number.isInteger(limit) || limit < 1 || limit > 20) {
-    throw new Error("Enter a job title, a location, and a limit from 1 to 20.");
+const APPLICATION_PROVIDERS = new Set([
+  "boards.greenhouse.io", "job-boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com",
+  "apply.workable.com", "jobs.smartrecruiters.com", "careers.smartrecruiters.com",
+]);
+
+async function verifyApplication(action, listing, board, options, reserve, now) {
+  if (action?.portal) return listing;
+  if (!action?.href) return null;
+  const target = new URL(action.href, listing);
+  if (target.protocol !== "https:" || target.username || target.password || target.port) return null;
+  if (boardLink(target.href, board) && listingKey(target.href) === listingKey(listing)) return listing;
+  // Fetch only direct role-specific endpoints on the portal or a known ATS.
+  const localApply = target.origin === new URL(listing).origin &&
+    /\/(?:apply|job-apply|jobApply)(?:[/-][^/]+|\?.+)/i.test(target.pathname + target.search);
+  const atsApply = (APPLICATION_PROVIDERS.has(target.hostname) || /\.myworkdayjobs\.com$/i.test(target.hostname)) &&
+    target.pathname.split("/").filter(Boolean).length >= 2;
+  if ((!localApply && !atsApply) || !reserve()) return null;
+  const response = await fetch(target.href, options);
+  if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) {
+    await response.body?.cancel();
+    return null;
   }
-  const rows = await fetchListings(env, `site:${board.site} ${role} ${city}`, days === 1 ? "pd" : "pw");
-  return filterResults(rows, keyword, location, limit, Math.floor(Date.now() / 1000), board, days);
+  const content = await readHTML(response, 240000);
+  if (!content || /\b(?:page not found|job not found|opening not found)\b/i.test(visibleText(content)) ||
+      jobUnavailable(publicJobSchema(content), [visibleText(content)], now)) return null;
+  return target.href;
 }
 
 function queryText(value) {
@@ -332,65 +245,55 @@ function matchesRole(title, role) {
   return roleTerms(role).every(word => available.has(word));
 }
 
-function resumeListing(row, boards, role, location, now) {
+function boardLink(value, board) {
   let url;
-  try {
-    url = new URL(row?.url);
-  } catch {
-    return null;
+  try { url = new URL(value); }
+  catch { return null; }
+  if (url.protocol !== "https:" || url.username || url.password || url.port ||
+      ![board.domain, board.alias].filter(Boolean).some(domain =>
+        url.hostname === domain || url.hostname.endsWith("." + domain)) ||
+      !board.path.test(url.pathname)) return null;
+  if (board.domain === "indeed.com") {
+    const key = url.searchParams.get("jk");
+    return url.hostname === "in.indeed.com" && /^[a-z0-9]+$/i.test(key ?? "")
+      ? `https://in.indeed.com/viewjob?jk=${key}` : null;
   }
-  if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
-  const board = boards.find(item =>
-    [item.domain, item.alias].filter(Boolean).some(domain =>
-      url.hostname === domain || url.hostname.endsWith("." + domain)) &&
-    item.path.test(url.pathname));
-  if (!board) return null;
-  // Restrict Indeed URLs to the India search site and an actual job key.
-  const indeedKey = url.searchParams.get("jk");
-  if (board.domain === "indeed.com" && (url.hostname !== "in.indeed.com" || !/^[a-z0-9]+$/i.test(indeedKey ?? ""))) {
-    return null;
-  }
-  const schema = postingSchema(row);
+  return url.origin + url.pathname;
+}
+
+function placesFromSchema(schema) {
+  return [].concat(schema?.jobLocation ?? []).map(item => {
+    const address = item?.address;
+    return clean(address?.addressLocality) || clean(address?.addressRegion) || clean(address);
+  }).filter(Boolean);
+}
+
+function resumeListing(row, board, titles, location, now) {
+  let link = boardLink(row?.url, board);
+  if (!link) return null;
+  const indexedSchema = postingSchema(row);
+  const schema = indexedSchema?.url && (!boardLink(indexedSchema.url, board) ||
+      listingKey(boardLink(indexedSchema.url, board)) !== listingKey(link)) ? null : indexedSchema;
   const snippets = sourceSnippets(row);
-  const excerpt = snippets[0];
-  const fullHeading = clean(row.title);
+  const heading = clean(row.title);
   const post = board.type === "hiring_post";
-  if (jobUnavailable(schema, [fullHeading, ...snippets], now)) return null;
-  const evidence = snippets.join(" ");
-  const heading = fullHeading.split(/\s+\|\s+|\s+[–—]\s+|\s+-\s+(?!\d)/)[0];
-  const at = heading.lastIndexOf(" at ");
-  const title = post ? role : clean(schema?.title) || (at >= 0 ? heading.slice(0, at) : heading);
-  const roleEvidence = post ? fullHeading + " " + evidence : title;
-  if (!matchesRole(roleEvidence, role)) return null;
-  if (post && !/\b(?:hiring (?:a|an|for|now)|we(?:'re| are) hiring|open positions?|job opening|apply now|looking to hire|join our team)\b|#hiring/i.test(roleEvidence)) return null;
-  const addresses = [].concat(schema?.jobLocation ?? []).map(item => clean(item?.address?.addressLocality)).filter(Boolean);
-  if (!includesTerms(addresses.length ? addresses.join(" ") :
-      [clean(row.title), url.pathname, ...snippets].join(" "), terms(location))) return null;
-  const confirmedCompany = clean(schema?.hiringOrganization?.name);
-  const company = confirmedCompany || (!post && at >= 0 ? heading.slice(at + 4).split(/\s+in\s+|\s*•\s*/i)[0] : null);
-  const siteResult = !post && ["linkedin.com", "naukri.com"].includes(board.domain)
-    ? filterResults([row], role, location, 1, now, board, 7) : null;
-  const boardJob = siteResult?.jobs[0] ?? siteResult?.date_unverified[0];
-  const publication = post && Array.isArray(row.schemas)
-    ? row.schemas.find(value => ["SocialMediaPosting", "DiscussionForumPosting"].includes(value?.["@type"])) : null;
-  const timing = listingDate(snippets, row, now, publication?.datePublished ?? schema?.datePosted);
-  const experience = requiredExperience(schema, board, url, fullHeading, snippets);
-  const recruiter = evidence.match(/\b(?:recruiter|hiring contact|hr)\s*(?:email\s*)?[:–—-]\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b/i);
-  const referencedJob = post
-    ? evidence.match(/\b(?:https:\/\/)?(?:[a-z]+\.)?linkedin\.com\/jobs\/view\/(?:[^/\s]+-)?(\d+)(?:[/?#\s]|$)/i)?.[1] : null;
-  const link = boardJob?.listing_url || (board.domain === "indeed.com"
-    ? `https://in.indeed.com/viewjob?jk=${indeedKey}` : `${url.origin}${url.pathname}`);
-  return {
-    job_title: title, company: company || boardJob?.company || null,
-    location: addresses.join(", ") || boardJob?.location || location,
-    job_board: board.name, source_type: post ? "hiring_post" : "job_listing", apply_link: link,
-    description: excerpt.slice(0, 700) || null,
-    required_experience: experience.label, minimum_years: experience.minimum, maximum_years: experience.maximum,
-    search_location: terms(location).join(" "), referenced_job_id: referencedJob ?? null,
-    recruiter_email: recruiter?.[1] ?? null, posting_age: timing.age, age_seconds: timing.seconds,
-    has_application_evidence: applicationEvidence(schema, snippets, post),
-    evidence: [title, ...snippets].join(" "),
-  };
+  const title = clean(schema?.title) || heading.split(/\s+[|–—]\s+|\s+-\s+(?!\d)|\s+at\s+/i)[0];
+  const evidence = [heading, ...snippets].join(" ");
+  const roles = titles.filter(role => matchesRole(post ? evidence : title, role) ||
+    (!post && matchesRole(new URL(link).pathname, role)));
+  if (!roles.length) return null;
+  const places = placesFromSchema(schema);
+  if (!includesTerms(places.length ? places.join(" ") : evidence + " " + new URL(link).pathname, terms(location))) return null;
+  const indexedDate = postingDate(schema?.originalDatePosted ?? schema?.datePosted, now);
+  if (post) {
+    const direct = evidence.match(/\bhttps:\/\/(?:[a-z]+\.)?linkedin\.com\/jobs\/view\/(?:[^/\s<>]+-)?(\d+)/i)?.[1];
+    if (!direct) return null;
+    link = `https://www.linkedin.com/jobs/view/${direct}/`;
+    board = RESUME_BOARDS[0];
+  }
+  return { board, link, roles, indexedDate: post ? null : indexedDate,
+    indexedClosed: !post && jobUnavailable(schema, [heading, ...snippets], now),
+    indexedApply: !post && /\b(?:apply now|easy apply|quick apply)\b/i.test(evidence), post };
 }
 
 function requiredExperience(schema, board, url, heading, snippets) {
@@ -436,24 +339,15 @@ function requiredExperience(schema, board, url, heading, snippets) {
   return { label: null, minimum: null, maximum: null };
 }
 
-function listingDate(snippets, row, now, structuredDate) {
-  const relative = postingAge(snippets, indexFetchTime(row, now), now);
-  const date = clean(structuredDate);
-  const evidence = snippets.join(" ");
-  const datedSnippet = evidence.match(/\b(?:posted|published)\s*:?\s*(\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Z]{3,9}\s+\d{4}|[A-Z]{3,9}\s+\d{1,2},?\s+\d{4})\b/i)?.[1];
-  const label = date || datedSnippet || "";
-  const dateWithZone = /^\d{4}-\d{2}-\d{2}$/.test(label) ? label + "T00:00:00+05:30"
-    : /(?:Z|[+-]\d{2}:?\d{2})$/i.test(label) ? label
-    : datedSnippet ? datedSnippet + " 00:00:00 GMT+0530" : "";
-  const seconds = now - Math.floor(Date.parse(dateWithZone) / 1000);
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    // A stale indexed excerpt with a conflicting posting age is not a recent match.
-    if (relative.seconds !== null && relative.seconds >= JOB_WINDOW_SECONDS && seconds < JOB_WINDOW_SECONDS) {
-      return relative;
-    }
-    return { age: label, seconds };
-  }
-  return relative;
+function postingDate(value, now) {
+  const date = clean(value);
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(date);
+  if (!dateOnly && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(date)) return null;
+  const calendar = Date.parse(date.slice(0, 10) + "T00:00:00Z");
+  if (!Number.isFinite(calendar) || new Date(calendar).toISOString().slice(0, 10) !== date.slice(0, 10)) return null;
+  const timestamp = Date.parse(dateOnly ? date + "T00:00:00+05:30" : date);
+  const seconds = now - Math.floor(timestamp / 1000);
+  return Number.isFinite(seconds) && seconds >= 0 ? { date, seconds } : null;
 }
 
 function companyKey(value) {
@@ -469,22 +363,13 @@ function titleKey(value) {
     .sort().join(" ");
 }
 
-function publicPath(value) {
-  try {
-    const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password && !url.port ? url.pathname : "";
-  } catch {
-    return "";
-  }
-}
-
 function listingKey(value) {
   const url = new URL(value);
   const activity = url.pathname.match(/(?:activity-|urn:li:activity:)(\d+)/);
-  if (url.hostname.endsWith("linkedin.com") && activity) return "linkedin-activity:" + activity[1];
+  if ((url.hostname === "linkedin.com" || url.hostname.endsWith(".linkedin.com")) && activity) return "linkedin-activity:" + activity[1];
   const directJob = url.pathname.match(/^\/jobs\/view\/(?:[^/]+-)?(\d+)\/?$/);
-  if (url.hostname.endsWith("linkedin.com") && directJob) return "linkedin-job:" + directJob[1];
-  const platform = url.hostname.replace(/^www\./, "");
+  if ((url.hostname === "linkedin.com" || url.hostname.endsWith(".linkedin.com")) && directJob) return "linkedin-job:" + directJob[1];
+  const platform = url.hostname.replace(/^www\./, "").replace(/^hirist\.tech$/, "hirist.com");
   if (["foundit.in", "naukri.com", "wellfound.com", "shine.com", "instahyre.com"].includes(platform)) {
     const id = url.pathname.match(/(?:^\/jobs\/|^\/job-)(\d+)(?:[-/]|$)|(?:[-/])(\d+)\/?$/);
     if (id) return platform + ":" + (id[1] ?? id[2]);
@@ -502,18 +387,12 @@ function compareListings(left, right) {
     (left.age_seconds ?? Infinity) - (right.age_seconds ?? Infinity);
 }
 
-function rankJobs(rows, skills, years, limit, unavailable) {
-  const jobs = [];
+function rankJobs(verified, skills, years, limit, maximumAge) {
   const filtered = new Set();
-  const undated = new Set();
-  const stale = new Set();
-  const noApply = new Set();
-  for (const { evidence, ...job } of rows) {
-    const key = job.referenced_job_id ? "linkedin-job:" + job.referenced_job_id : listingKey(job.apply_link);
-    if (unavailable.has(key) || unavailable.has(listingKey(job.apply_link))) continue;
-    if (job.age_seconds === null) { undated.add(key); continue; }
-    if (job.age_seconds >= JOB_WINDOW_SECONDS) { stale.add(key); continue; }
-    if (!job.has_application_evidence) { noApply.add(key); continue; }
+  const jobs = [];
+  for (const { evidence, market, ...job } of verified) {
+    if (job.age_seconds >= maximumAge) continue;
+    const key = listingKey(job.listing_url);
     const hasExperience = job.minimum_years !== null || job.maximum_years !== null;
     if (years !== undefined && hasExperience &&
         ((job.minimum_years !== null && years < job.minimum_years) ||
@@ -521,170 +400,274 @@ function rankJobs(rows, skills, years, limit, unavailable) {
       filtered.add(key);
       continue;
     }
-    const experience = years === undefined ? "not_compared" : hasExperience ? "matches_years" : "unverified";
     const matching = skills.filter(skill => {
-      const token = skill.replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&");
+      const token = skill.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       return new RegExp("(?:^|[^\\w.+#])" + token + "(?=$|[^\\w+#]|\\.(?:\\s|$))", "i").test(evidence);
     });
     const company = companyKey(job.company);
-    const signature = company ? [titleKey(job.job_title), company, job.search_location].join("|") : null;
-    jobs.push({ ...job, key, signature, matching_skills: matching, experience_match: experience,
+    jobs.push({ ...job, key, signature: company ? [titleKey(job.job_title), company, market].join("|") : null,
+      matching_skills: matching, experience_match: years === undefined ? "not_compared" : hasExperience ? "matches_years" : "unverified",
       fit_score: matching.length * 3 });
   }
-  jobs.sort((left, right) => (left.experience_match === "unverified") -
-    (right.experience_match === "unverified") || compareListings(left, right));
+  jobs.sort(compareListings);
   const urls = new Set();
   const signatures = new Set();
   const all = [];
-  for (const { key, signature, search_location, referenced_job_id, ...job } of jobs) {
-    if (urls.has(key) || (signature && signatures.has(signature))) {
-      urls.add(key);
-      if (signature) signatures.add(signature);
-      continue;
-    }
+  for (const { key, signature, ...job } of jobs) {
+    if (urls.has(key) || (signature && signatures.has(signature))) continue;
     urls.add(key);
     if (signature) signatures.add(signature);
     all.push(job);
   }
-  const recommended = all.filter(job => job.experience_match !== "unverified").sort(compareListings);
-  const unknownExperience = all.filter(job => job.experience_match === "unverified").sort(compareListings);
-  const recent = recommended.filter(job => job.age_seconds !== null);
+  const recommended = all.filter(job => job.experience_match !== "unverified");
+  const unknownExperience = all.filter(job => job.experience_match === "unverified");
   return {
-    jobs: recent.slice(0, limit), matching_count: recent.length,
-    within_24_hours: recent.filter(job => job.age_seconds < 86400).length,
-    date_unverified: [], date_unverified_count: undated.size,
-    stale_listing_count: stale.size, closed_listing_count: unavailable.size,
-    application_unverified_count: noApply.size,
+    jobs: recommended.slice(0, limit), matching_count: recommended.length,
+    within_24_hours: recommended.filter(job => job.age_seconds < 86400).length,
     recommended: recommended.slice(0, limit), recommended_count: recommended.length,
     experience_unverified: unknownExperience.slice(0, limit), experience_unverified_count: unknownExperience.length,
     experience_mismatch_count: filtered.size,
   };
 }
 
-async function verifyPublicListing(job, now) {
+function visibleText(html) {
+  return clean(html.replace(/<!--[^]*?-->|<(script|style|template)\b[^>]*>[^]*?<\/\1>/gi, " ").replace(/<[^>]*>/g, " "));
+}
+
+function publicJobSchema(html) {
+  const schemas = [];
+  for (const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
+    try { schemas.push(JSON.parse(match[1])); } catch {}
+  }
+  return postingSchema({ schemas });
+}
+
+function recruiterEmail(description) {
+  return description.match(/\b(?:recruiter|hiring contact|hr)\s*(?:email\s*)?[:–—-]\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b/i)?.[1] ??
+    description.match(/\b(?:to apply,? (?:please )?email|(?:email|send) (?:your |a )?(?:resume|résumé|cv) to)\s*([A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,})\b/i)?.[1] ?? null;
+}
+
+async function readHTML(response, limit) {
+  const reader = response.body?.getReader();
+  if (!reader) return "";
+  const decoder = new TextDecoder();
+  let html = "", bytes = 0;
+  try {
+    while (bytes < limit) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = value.subarray(0, limit - bytes);
+      bytes += chunk.byteLength;
+      html += decoder.decode(chunk, { stream: true });
+    }
+    html += decoder.decode();
+  } finally { await reader.cancel().catch(() => {}); }
+  return html;
+}
+
+async function verifyPublicListing(candidate, location, now, reserve) {
+  const { board, roles, indexedDate } = candidate;
+  let link = candidate.link;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4500);
   try {
-    const response = await fetch(job.apply_link, { redirect: "manual", signal: controller.signal, headers: { Accept: "text/html" } });
-    if ([404, 410].includes(response.status)) return { closed: true };
-    if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) return {};
-    const reader = response.body?.getReader();
-    if (!reader) return {};
-    const decoder = new TextDecoder();
-    let html = "", bytes = 0;
-    try {
-      while (bytes < 1500000) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        bytes += value.byteLength;
-        html += decoder.decode(value, { stream: true });
-      }
-    } finally { await reader.cancel().catch(() => {}); }
-    const schemas = [];
-    for (const match of html.matchAll(/<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
-      try { schemas.push(JSON.parse(match[1])); } catch {}
+    const options = { redirect: "manual", signal: controller.signal, headers: { Accept: "text/html" } };
+    let response = await fetch(link, options);
+    if ([301, 302, 303, 307, 308].includes(response.status)) {
+      const target = response.headers.get("location");
+      if (!target) return { status: "link_unverified" };
+      const next = boardLink(new URL(target, link).href, board);
+      if (!next || next === link || listingKey(next) !== listingKey(link) || !reserve()) return { status: "link_unverified" };
+      await response.body?.cancel();
+      link = next;
+      response = await fetch(link, options);
     }
-    const schema = postingSchema({ schemas });
-    if (!schema || !matchesRole(clean(schema.title), job.job_title)) return {};
-    const places = [].concat(schema.jobLocation ?? []).map(item => clean(item?.address?.addressLocality)).filter(Boolean);
-    if (!places.length || !includesTerms(places.join(" "), terms(job.search_location))) return {};
-    const employer = clean(schema.hiringOrganization?.name);
-    if (job.company && employer && companyKey(job.company) !== companyKey(employer)) return {};
-    const description = clean(String(schema.description ?? "").replace(/<[^>]*>/g, " "));
-    if (jobUnavailable(schema, [description], now)) return { closed: true };
-    const timing = listingDate([], {}, now, schema.datePosted);
-    if (timing.seconds === null) return {};
-    if (timing.seconds >= JOB_WINDOW_SECONDS) return { stale: true };
-    if (!applicationEvidence(schema, [description], false)) return {};
-    return { job: { ...job, company: employer || job.company, location: places.join(", "),
-      posting_age: timing.age, age_seconds: Math.max(timing.seconds, job.age_seconds ?? 0),
-      has_application_evidence: true, date_source: "live_jobposting",
-      description: description.slice(0, 700) || job.description,
-      evidence: job.evidence + " " + description } };
-  } catch { return {}; }
+    if ([404, 410].includes(response.status)) return { status: "closed" };
+    if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) return { status: "link_unverified" };
+    const html = await readHTML(response, 1500000);
+    if (!html) return { status: "link_unverified" };
+    const page = visibleText(html);
+    const schema = publicJobSchema(html);
+    const description = typeof schema?.description === "string" ? visibleText(schema.description) : "";
+    if (jobUnavailable(schema, [page, description], now)) return { status: "closed" };
+    const title = clean(schema?.title);
+    const places = placesFromSchema(schema);
+    const company = clean(schema?.hiringOrganization?.name);
+    if (!title || !roles.some(role => matchesRole(title, role)) || !company ||
+        !places.some(place => includesTerms(place, terms(location)))) return { status: "date_unverified" };
+    const schemaLink = schema.url ?? schema.mainEntityOfPage?.["@id"];
+    if (typeof schemaLink === "string") {
+      const canonical = boardLink(new URL(schemaLink, link).href, board);
+      if (!canonical || listingKey(canonical) !== listingKey(link)) return { status: "date_unverified" };
+    }
+    const timing = postingDate(schema.originalDatePosted ?? schema.datePosted, now);
+    if (!timing || (!schema.originalDatePosted && /\breposted\s+(?:on|today|\d+\s+(?:minute|hour|day|week)s?\s+ago)\b/i.test(page))) {
+      return { status: "date_unverified" };
+    }
+    // Preserve an older original date already observed for this requisition.
+    const original = indexedDate && indexedDate.seconds > timing.seconds ? indexedDate : timing;
+    if (original.seconds >= JOB_WINDOW_SECONDS) return { status: "stale" };
+    const applyLink = await verifyApplication(applicationAction(html), link, board, options, reserve, now);
+    if (!applyLink) return { status: "application_unverified" };
+    const experience = requiredExperience(schema, board, new URL(link), title, [description]);
+    return { status: "verified", job: {
+      job_title: title, company, location: [...new Set(places)].join(", "),
+      job_board: board.name, source_type: "job_listing", apply_link: applyLink, listing_url: link,
+      posting_date: original.date, posting_age: original.date, age_seconds: original.seconds,
+      date_source: "live_jobposting", has_application_evidence: true,
+      description: description.slice(0, 700) || null, recruiter_email: recruiterEmail(description),
+      required_experience: experience.label, minimum_years: experience.minimum, maximum_years: experience.maximum,
+      evidence: title + " " + description, market: terms(location).join(" "),
+    } };
+  } catch { return { status: "link_unverified" }; }
   finally { clearTimeout(timer); }
 }
 
-async function searchResume(env, args) {
-  const titles = listInput(args.titles, 3, 70);
+const SEARCH_BOARDS = [...RESUME_BOARDS].sort((left, right) =>
+  (PORTAL_PRIORITY.get(left.name) ?? PORTAL_PRIORITY.size) -
+  (PORTAL_PRIORITY.get(right.name) ?? PORTAL_PRIORITY.size));
+SEARCH_BOARDS.splice(1, 0, LINKEDIN_POSTS);
+
+async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_WINDOW_SECONDS) {
+  const titles = listInput(args.titles, 3, 120);
   const skills = listInput(args.skills ?? [], 20, 45);
   const location = clean(args.location ?? "Bengaluru");
   const years = args.years_experience;
   const limit = args.limit ?? 10;
-  if (!titles.length || !terms(location).length || location.length > 45 ||
+  const singleBoard = boards !== SEARCH_BOARDS;
+  if (!titles.length || (!singleBoard && titles.some(title => title.length > 70)) ||
+      !terms(location).length || location.length > (singleBoard ? 80 : 45) ||
       (years !== undefined && (!Number.isFinite(years) || years < 0 || years > 65)) ||
       !Number.isInteger(limit) || limit < 1 || limit > 20) throw new Error("Check the extracted search criteria.");
 
-  const jobs = [];
-  const errors = [];
+  const candidates = new Map();
+  const checked = new Map();
   const searched = new Set();
-  const unavailable = new Set();
+  const errors = [];
   const now = Math.floor(Date.now() / 1000);
-  const ordered = [...RESUME_BOARDS].sort((left, right) =>
-    (PORTAL_PRIORITY.get(left.name) ?? PORTAL_PRIORITY.size) -
-    (PORTAL_PRIORITY.get(right.name) ?? PORTAL_PRIORITY.size));
-  ordered.splice(1, 0, LINKEDIN_POSTS);
-  const searches = titles.flatMap(title => ordered.map(board => ({ title, board })));
+  const phrases = [...new Set(titles.flatMap(title => {
+    const original = queryText(title).trim();
+    const alternate = original.replace(/\b(?:developer|engineer)\b/i, word => /^developer$/i.test(word) ? "engineer" : "developer");
+    return [original, alternate];
+  }))];
+  const roleQuery = phrases.map(phrase => '"' + phrase + '"').join(" OR ");
+  let supplementalRequests = 4;
+  function reserve() {
+    if (!supplementalRequests) return false;
+    supplementalRequests--;
+    return true;
+  }
+  const verified = () => [...checked.values()].flatMap(result => result.job ? [result.job] : []);
+  const count = state => [...checked.values()].filter(result => result.status === state).length;
 
-  async function collect(batch, freshness) {
-    for (let start = 0; start < batch.length; start += 4) {
-      await Promise.all(batch.slice(start, start + 4).map(async ({ title, board }) => {
-        const city = /^bengaluru$/i.test(location) ? "Bangalore" : queryText(location);
-        const query = "site:" + (board.site ?? board.domain) + " " + queryText(title) + " " + city +
-          (board.type === "hiring_post" ? " hiring" : freshness ? " apply" : "");
+  async function collect(freshness) {
+    for (let start = 0; start < boards.length; start += 3) {
+      await Promise.all(boards.slice(start, start + 3).map(async board => {
+        const site = board.site ?? board.domain;
+        const query = `site:${site} ${phrases.length > 1 ? '(' + roleQuery + ')' : roleQuery} ${queryCity(location)}${board.type ? " hiring" : ""}`;
         try {
           const rows = await fetchListings(env, query, freshness);
           searched.add(board.name);
           for (const row of rows) {
-            if (board.path.test(publicPath(row?.url)) &&
-                jobUnavailable(postingSchema(row), [clean(row?.title), ...sourceSnippets(row)], now)) {
-              unavailable.add(listingKey(row.url));
+            const candidate = resumeListing(row, board, titles, location, now);
+            if (!candidate) continue;
+            const key = listingKey(candidate.link);
+            const existing = candidates.get(key);
+            if (existing) {
+              existing.roles = [...new Set([...existing.roles, ...candidate.roles])];
+              if (candidate.indexedDate && candidate.indexedDate.seconds > (existing.indexedDate?.seconds ?? -1)) {
+                existing.indexedDate = candidate.indexedDate;
+                const previous = checked.get(key)?.job;
+                if (previous && candidate.indexedDate.seconds > previous.age_seconds) {
+                  if (candidate.indexedDate.seconds >= JOB_WINDOW_SECONDS) checked.set(key, { status: "stale" });
+                  else Object.assign(previous, { age_seconds: candidate.indexedDate.seconds,
+                    posting_age: candidate.indexedDate.date, posting_date: candidate.indexedDate.date });
+                }
+              }
+              existing.indexedClosed ||= candidate.indexedClosed;
+              existing.indexedApply ||= candidate.indexedApply;
+              if (existing.indexedClosed) checked.set(key, { status: "closed" });
+            } else {
+              candidates.set(key, candidate);
+              if (candidate.indexedClosed) checked.set(key, { status: "closed" });
             }
-            const job = resumeListing(row, [board], title, location, now);
-            if (job) jobs.push(job);
           }
         } catch (error) {
-          errors.push({ title, platforms: [board.name], error: error.message });
+          errors.push({ platforms: [board.name], freshness, error: error.message });
         }
       }));
     }
   }
 
-  await collect(searches, "pw");
-  let ranked = rankJobs(jobs, skills, years, limit, unavailable);
-  if (ranked.recommended_count < limit) {
-    // Search-index recency is used for discovery only. It never qualifies a
-    // listing without posting-date and application evidence.
-    await collect(searches.filter(({ board }) => PORTAL_PRIORITY.has(board.name)), "pd");
-    ranked = rankJobs(jobs, skills, years, limit, unavailable);
-  }
-  const candidates = [...new Map(jobs.filter(job => job.source_type === "job_listing" &&
-    (job.age_seconds === null || job.age_seconds < JOB_WINDOW_SECONDS))
-    .map(job => [job.apply_link, job])).values()]
-    .sort((a, b) => Number(b.age_seconds !== null) - Number(a.age_seconds !== null))
-    .slice(0, 16);
-  for (let i = 0; i < candidates.length; i += 4) {
-    await Promise.all(candidates.slice(i, i + 4).map(async job => {
-      const checked = await verifyPublicListing(job, now);
-      if (checked.closed) unavailable.add(listingKey(job.apply_link));
-      if (checked.stale) {
-        for (const row of jobs) if (row.apply_link === job.apply_link) row.age_seconds = JOB_WINDOW_SECONDS;
+  async function verify(budget) {
+    const groups = new Map();
+    for (const [key, candidate] of candidates) {
+      if (checked.has(key)) continue;
+      if (candidate.indexedDate?.seconds >= JOB_WINDOW_SECONDS) {
+        checked.set(key, { status: "stale" });
+        continue;
       }
-      if (checked.job) {
-        for (const row of jobs) if (row.apply_link === job.apply_link) Object.assign(row, checked.job);
-      }
-    }));
+      const name = candidate.board.name;
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push([key, candidate]);
+    }
+    for (const group of groups.values()) {
+      group.sort(([, a], [, b]) => Number(Boolean(b.indexedDate)) - Number(Boolean(a.indexedDate)) ||
+        Number(b.indexedApply) - Number(a.indexedApply));
+    }
+    const pool = SEARCH_BOARDS.map(board => board.name).filter((name, i, all) => all.indexOf(name) === i)
+      .flatMap(name => groups.has(name) ? [groups.get(name)] : []);
+    const queue = [];
+    while (queue.length < budget && pool.some(group => group.length)) {
+      for (const group of pool) if (group.length && queue.length < budget) queue.push(group.shift());
+    }
+    for (let start = 0; start < queue.length; start += 6) {
+      await Promise.all(queue.slice(start, start + 6).map(async ([key, candidate]) => {
+        checked.set(key, await verifyPublicListing(candidate, location, now, reserve));
+      }));
+    }
   }
-  ranked = rankJobs(jobs, skills, years, limit, unavailable);
+
+  await collect(maximumAge > 86400 && singleBoard ? "pw" : "pd");
+  await verify(singleBoard ? 18 : 10);
+  if (!singleBoard && (rankJobs(verified(), skills, years, limit, 86400).recommended_count < limit ||
+                       new Set(boards.map(board => board.name)).size > searched.size)) {
+    await collect("pw");
+    await verify(14);
+  }
   if (!searched.size) throw new Error(errors[0]?.error ?? "The job board search failed.");
-  const fallback = ranked.recommended_count === 0;
+
+  const within24 = rankJobs(verified(), skills, years, limit, Math.min(maximumAge, 86400));
+  const within72 = rankJobs(verified(), skills, years, limit, Math.min(maximumAge, 3 * 86400));
+  const window = within24.recommended_count >= limit || maximumAge <= 86400 ? Math.min(maximumAge, 86400)
+    : within72.recommended_count >= limit ? Math.min(maximumAge, 3 * 86400) : maximumAge;
+  const ranked = window <= 86400 ? within24 : window <= 3 * 86400 ? within72
+    : rankJobs(verified(), skills, years, limit, window);
+  const names = [...new Set(boards.map(board => board.name))];
   return {
-    ...ranked, searched_platforms: [...new Set(ordered.filter(board => searched.has(board.name)).map(board => board.name))],
-    indexed_candidates_by_platform: Object.fromEntries([...searched].map(board =>
-      [board, new Set(jobs.filter(job => job.job_board === board).map(job => job.apply_link)).size])),
-    partial_errors: errors,
-    ...(fallback && { portal_search_links: boardSearchLinks(titles[0], location) }),
-    note: "Results require evidence of posting within four days and an application option in the public index. Closed, expired and undated listings are excluded. Check the portal for live availability.",
+    ...ranked, window_hours: window / 3600,
+    attempted_platforms: names, searched_platforms: names.filter(name => searched.has(name)),
+    indexed_candidates_by_platform: Object.fromEntries(names.map(name =>
+      [name, [...candidates.values()].filter(candidate => candidate.board.name === name).length])),
+    date_unverified: [], date_unverified_count: count("date_unverified"),
+    stale_listing_count: count("stale"), closed_listing_count: count("closed"),
+    application_unverified_count: count("application_unverified"), link_unverified_count: count("link_unverified"),
+    unchecked_candidate_count: candidates.size - checked.size, partial_errors: errors,
+    ...(ranked.recommended_count === 0 && !singleBoard && { portal_search_links: boardSearchLinks(titles[0], location) }),
+    note: "Jobs require a live posting date and an application action on the job-specific page. The search widens from 24 to 72 or 96 hours if needed.",
+  };
+}
+
+async function search(env, args, board) {
+  const days = board.domain === "naukri.com" ? args.days ?? 4 : 1;
+  if (!Number.isInteger(days) || days < 1 || days > 7) throw new Error("Enter 1 to 7 days.");
+  const result = await searchResume(env, {
+    titles: [args.keyword ?? "Full Stack Developer"], location: args.location, limit: args.limit,
+  }, [RESUME_BOARDS.find(item => item.domain === board.domain)], Math.min(days * 86400, JOB_WINDOW_SECONDS));
+  return {
+    ...result, source: "live_public_job_pages", job_board: board.domain,
+    jobs: result.jobs.map(job => ({ ...job, title: job.job_title,
+      estimated_age_seconds: job.age_seconds, description_excerpt: job.description?.slice(0, 450) ?? null })),
   };
 }
 
@@ -733,7 +716,7 @@ input,textarea,button{font:inherit}input[type=file]{background:#f8fbf7}input[typ
 </style>
 </head>
 <body><main>
-<header><h1>Bengaluru Jobs</h1><p>Search recent openings across 10 job boards. LinkedIn jobs and hiring posts come first, followed by Naukri, Wellfound, and Foundit.</p></header>
+<header><h1>Bengaluru Jobs</h1><p>Search recent openings across 10 job boards. Results prioritize verified openings posted in the last 24 hours.</p></header>
 <form id="search-form">
   <div><label for="resume-file">Upload résumé</label><input id="resume-file" type="file" accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain" aria-describedby="file-hint file-status">
   <p class="hint" id="file-hint">PDF, Word (.docx), or text. Up to 8 MB. If a job title can be read, the search starts automatically.</p>
@@ -794,7 +777,7 @@ function documentCriteria(input) {
     const line = lines[number];
     if (CV_SECTION.test(sectionLabel(line)) && !/^contact details:?$/i.test(line)) break;
     const explicit = /^(?:current\\s+)?(?:job\\s+)?(?:role|title|position)\\s*:/i.test(line);
-    const title = candidateTitle(line, explicit);
+    const title = candidateTitle(line.replace(/^\\s*[•●▪◦*]\\s*/, ""), explicit);
     if (title) {
       titles.push(title);
       if (/\\b(?:hr|human resources?)\\b/i.test(line)) {
@@ -809,7 +792,7 @@ function documentCriteria(input) {
     for (const line of lines) {
       const label = sectionLabel(line);
       if (CV_SECTION.test(label)) inExperience = /experience|work history|job history/i.test(label);
-      if (!inExperience || !CV_DATE.test(line) || line.length > 170) continue;
+      if (!inExperience || line.length > 170) continue;
       const rolePart = line.split(/\\s*\\|\\s*|\\s{2,}/)[0]
         .replace(/\\s+(?:[A-Za-z]{3,9}\\s+)?(?:19|20)\\d{2}\\b.*$/, "").trim();
       const title = candidateTitle(rolePart);
@@ -834,7 +817,7 @@ function documentCriteria(input) {
     if (skillLines.length >= 14) break;
   }
   const skills = skillLines.join("\\n").split(/[•●▪◦;,\\n]|\\|/)
-    .map(value => value.trim().replace(/^[-–—*]\\s*/, "").replace(/\\s*&\\s*$/, ""))
+    .map(value => value.trim().replace(/^[-–—*]\\s*/, "").replace(/^[^:]{2,35}:\\s*/, "").replace(/\\s*&\\s*$/, ""))
     .filter(value => value.length >= 2 && value.length <= 45 && /[\\p{L}]/u.test(value) &&
       !CONTACT.test(value) && !CV_DATE.test(value) && !CV_SECTION.test(sectionLabel(value)) &&
       value.split(/\\s+/).length <= 7 && !/[.!?;:]$/.test(value));
@@ -937,7 +920,7 @@ function fillCriteria(input) {
 
 function applyResume(text, note) {
   fillCriteria(text);
-  if (roles.value && city.value.trim()) {
+  if (roles.value && city.value.trim() && form.checkValidity()) {
     note.textContent = "Résumé read. Searching with the job titles and skills shown below.";
     form.requestSubmit();
     return;
@@ -945,6 +928,11 @@ function applyResume(text, note) {
   const missing = [];
   if (!roles.value) missing.push("job title");
   if (!city.value.trim()) missing.push("location");
+  if (!missing.length) {
+    note.textContent = "Résumé read. Check the highlighted search fields.";
+    form.reportValidity();
+    return;
+  }
   note.textContent = "Résumé read. Fill in " + missing.join(", ") + " below, then tap Search job boards.";
 }
 
@@ -1048,14 +1036,14 @@ function showJobs(title, jobs, container = results) {
     const card = element("article", "", "job");
     card.append(element("h3", job.job_title));
     const source = job.source_type === "hiring_post" ? "LinkedIn hiring post" : job.job_board;
-    const meta = [job.company, job.location, source, job.posting_age || "Posting date unverified"].filter(Boolean).join(" · ");
+    const meta = [job.company, job.location, source, job.posting_date].filter(Boolean).join(" · ");
     if (meta) card.append(element("p", meta, "meta"));
     if (job.required_experience) card.append(element("p", job.required_experience, "meta"));
     if (job.matching_skills?.length) card.append(element("p", "Matching skills: " + job.matching_skills.join(", ")));
     if (job.description) card.append(element("p", job.description));
     if (job.recruiter_email) card.append(element("p", "Recruiter: " + job.recruiter_email));
     if (typeof job.apply_link === "string" && job.apply_link.startsWith("https://")) {
-      const link = element("a", job.source_type === "hiring_post" ? "Open hiring post" : "Open listing");
+      const link = element("a", "Apply on " + job.job_board);
       link.href = job.apply_link;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
@@ -1090,11 +1078,13 @@ form.addEventListener("submit", async event => {
     if (!response.ok) throw new Error(data.error ?? "The search failed. Try again.");
     const count = data.recommended_count;
     status.textContent = count ? count + (count === 1 ? " recent match." : " recent matches.")
-      : "No listings from the last four days met the search and application checks.";
+      : "No listings passed the posting-date and application checks within " + data.window_hours + " hours.";
     if (data.date_unverified_count) status.textContent += " Hidden " + data.date_unverified_count + " without a confirmed posting date.";
+    if (data.link_unverified_count || data.application_unverified_count) status.textContent += " Some listings could not be verified on their job boards.";
     if (data.experience_mismatch_count) status.textContent += " Skipped " + data.experience_mismatch_count + " with a different experience requirement.";
     if (data.partial_errors?.length) status.textContent += " Some board searches could not be completed.";
-    showJobs("Recent matches by portal priority", data.recommended);
+    if (data.unchecked_candidate_count) status.textContent += " Some indexed candidates were outside the verification limit.";
+    showJobs("Verified recent matches", data.recommended);
     if (data.experience_unverified?.length) {
       const hidden = element("details", "");
       hidden.append(element("summary", "Experience unverified (" + data.experience_unverified_count + ")"));
@@ -1181,7 +1171,7 @@ export default {
       case "initialize":
         return rpc(id, {
           protocolVersion: ["2025-03-26", "2025-06-18", "2025-11-25"].includes(message.params?.protocolVersion)
-            ? message.params.protocolVersion : VERSION,
+            ? message.params.protocolVersion : MCP_PROTOCOL,
           capabilities: { tools: {} }, serverInfo: SERVER,
         });
       case "ping":
