@@ -1,5 +1,5 @@
 const VERSION = "2026-07-28";
-const SERVER = { name: "bengaluru-jobs", version: "1.2.0" };
+const SERVER = { name: "bengaluru-jobs", version: "1.2.1" };
 const RESUME_SEARCH = {
   name: "find_jobs_for_resume",
   description: "Default tool for résumé-based job search. When the user uploads or selects a résumé and asks for jobs, read it in ChatGPT, extract up to three relevant job titles and evidenced skills and experience, then call this tool. Searches ten India job boards. Prioritizes LinkedIn listings and hiring posts, Naukri, Wellfound, and Foundit. Filters by stated experience and skips duplicate listings. Send only the extracted job criteria. Use the selected résumé if several were uploaded.",
@@ -111,8 +111,15 @@ const JOB_WINDOW_SECONDS = 4 * 86400;
 const CLOSED_JOB = /\b(?:no longer accepting applications|not accepting applications|(?:applications?|application period) (?:are |is |have )?closed|(?:job(?: posting)?|listing|position|vacancy|opening) (?:is |has been |was )?(?:closed|expired|removed|unavailable|not found|filled)|this (?:job|listing) no longer exists|unable to load the page|job id provided may not be valid)\b/i;
 
 function postingSchema(row) {
-  return Array.isArray(row?.schemas)
-    ? row.schemas.find(value => [value?.["@type"]].flat().includes("JobPosting")) : null;
+  const queue = [row?.schemas, row?.schema, row?.structured_data];
+  for (let remaining = 200; queue.length && remaining-- > 0;) {
+    const value = queue.shift();
+    if (Array.isArray(value)) { queue.push(...value.slice(0, 100)); continue; }
+    if (!value || typeof value !== "object") continue;
+    if ([value["@type"]].flat().some(type => /(?:^|\/)JobPosting$/.test(type))) return value;
+    queue.push(...Object.values(value).filter(item => item && typeof item === "object"));
+  }
+  return null;
 }
 
 function sourceSnippets(row) {
@@ -488,8 +495,8 @@ function listingKey(value) {
 function compareListings(left, right) {
   const priority = value => PORTAL_PRIORITY.get(value.job_board) ?? PORTAL_PRIORITY.size;
   const dateTier = job => job.age_seconds === null ? 2 : job.age_seconds < 86400 ? 0 : 1;
-  return priority(left) - priority(right) ||
-    dateTier(left) - dateTier(right) ||
+  return dateTier(left) - dateTier(right) ||
+    priority(left) - priority(right) ||
     Number(left.source_type === "hiring_post") - Number(right.source_type === "hiring_post") ||
     right.fit_score - left.fit_score ||
     (left.age_seconds ?? Infinity) - (right.age_seconds ?? Infinity);
@@ -599,13 +606,12 @@ async function searchResume(env, args) {
     }
   }
 
-  await collect(searches);
+  await collect(searches, "pw");
   let ranked = rankJobs(jobs, skills, years, limit, unavailable);
-  if (!ranked.recommended_count) {
+  if (ranked.recommended_count < limit) {
     // Search-index recency is used for discovery only. It never qualifies a
     // listing without posting-date and application evidence.
-    await collect(ordered.filter(board => PORTAL_PRIORITY.has(board.name))
-      .map(board => ({ title: titles[0], board })), "pw");
+    await collect(searches.filter(({ board }) => PORTAL_PRIORITY.has(board.name)), "pd");
     ranked = rankJobs(jobs, skills, years, limit, unavailable);
   }
   if (!searched.size) throw new Error(errors[0]?.error ?? "The job board search failed.");
