@@ -153,6 +153,17 @@ test("verifies candidates without an indexed city and still requires live locati
   assert.equal(data.date_unverified_count, 3);
 });
 
+test("uses unspent first-pass checks for candidates discovered in the wider window", async t => {
+  const links = Array.from({ length: 7 }, (_, i) => linkedin(1400 + i));
+  installFixtures(t, (query, freshness) => query.includes("in.linkedin.com") && freshness === "pw" ?
+    links.map(url => ({ url, title: role, description: "Apply now." })) : [],
+    Object.fromEntries(links.map((link, i) => [link, () => html(i < 6 ? job(3, { datePosted: null }) : job(60))])));
+  const { data } = await website({ titles: [role, "Frontend Developer"], location: city, limit: 1 });
+  assert.deepEqual(data.jobs.map(item => item.listing_url), [links[6]]);
+  assert.equal(data.date_unverified_count, 6);
+  assert.equal(data.unchecked_candidate_count, 0);
+});
+
 test("only searches the selected location and honors optional candidate experience", async t => {
   const source = linkedin(1201);
   const second = linkedin(1202);

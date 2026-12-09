@@ -624,11 +624,12 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
         checked.set(key, await verifyPublicListing(candidate, location, now, reserve));
       }));
     }
+    return queue.length;
   }
 
   const primary = boards.map(board => ({ board, title: titles[0] }));
   await collect(maximumAge > 86400 && singleBoard ? "pw" : "pd", primary);
-  await verify(singleBoard ? 18 : 10);
+  const firstPassChecks = await verify(singleBoard ? 18 : 10);
   if (!singleBoard && (rankJobs(verified(), skills, years, limit, 86400).recommended_count < limit ||
                        new Set(boards.map(board => board.name)).size > searched.size)) {
     await collect("pw", primary);
@@ -638,7 +639,7 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
     const extra = secondary.length ? boards.filter(board => !board.type).slice(0, 8)
       .map((board, index) => ({ board, title: secondary[index % secondary.length] })) : [];
     if (extra.length) await collect("pw", extra);
-    await verify(14 - extra.length);
+    await verify(24 - firstPassChecks - extra.length);
   }
   if (!searched.size) throw new Error(errors[0]?.error ?? "The job board search failed.");
 
