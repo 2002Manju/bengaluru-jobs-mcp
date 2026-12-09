@@ -178,3 +178,19 @@ test("stdio MCP launcher starts and registers all tools", async t => {
   assert.equal(initialize.result.serverInfo.version, "1.2.1");
   assert.equal(listed.result.tools.length, 3);
 });
+
+test("résumé extraction prioritizes current work over a historical internship", async () => {
+  const page = await worker.fetch(new Request("https://site.test/"), {});
+  const script = (await page.text()).match(/<script>([\s\S]+)<\/script>/)[1];
+  const fields = new Map();
+  const document = { getElementById(id) {
+    if (!fields.has(id)) fields.set(id, { value: "", addEventListener() {} });
+    return fields.get(id);
+  } };
+  const fillCriteria = new Function("document", script + "\nreturn fillCriteria;")(document);
+  fillCriteria("QA Résumé\nProfessional Summary\nHR operations and recruitment\nWork Experience\n" +
+    "HR Recruiter\n2024–Present\nFrontend Developer Intern\n2023\nTechnical Skills\nOnboarding, Excel, ATS");
+  assert.match(fields.get("roles").value, /^HR Recruiter/);
+  assert.doesNotMatch(fields.get("roles").value, /frontend|intern/i);
+  assert.match(fields.get("skills").value, /Onboarding/);
+});

@@ -889,8 +889,14 @@ function fillCriteria(input) {
     ["REST APIs", /\\brest(?:ful)?\\s+apis?\\b/i], ["Git", /\\bgit\\b/i],
     ["C++", /(?:^|\\W)c\\+\\+(?!\\+)/i], [".NET", /(?:^|\\s)\\.net\\b/i]
   ];
+  const document = documentCriteria(input);
+  const primary = document.titles[0];
+  const internship = /\\b(?:intern|internship)\\b/i;
+  const establishedRole = primary && !internship.test(primary);
+  const roleText = establishedRole ? input.split(/\\r?\\n/).filter(line =>
+    !internship.test(line) || !candidateTitle(line)).join("\\n") : input;
   const suggestedRoles = knownRoles
-    .map(([label, pattern]) => ({ label, index: input.search(pattern) }))
+    .map(([label, pattern]) => ({ label, index: roleText.search(pattern) }))
     .filter(role => role.index >= 0)
     .sort((left, right) => left.index - right.index)
     .map(role => role.label);
@@ -899,12 +905,13 @@ function fillCriteria(input) {
     .filter(skill => skill.index >= 0)
     .sort((left, right) => left.index - right.index)
     .map(skill => skill.label);
-  const document = documentCriteria(input);
   const recruitmentAliases = ["Talent Acquisition Specialist", "Recruiter", "Technical Recruiter"];
   const firstRecruitmentRole = [...document.titles, ...suggestedRoles].find(role => recruitmentAliases.includes(role));
   const canonical = suggestedRoles.filter(title =>
-    !recruitmentAliases.includes(title) || title === firstRecruitmentRole);
-  const titles = uniqueLabels([...document.titles, ...canonical]);
+    (!establishedRole || !internship.test(title)) &&
+    (!recruitmentAliases.includes(title) || (title === firstRecruitmentRole &&
+      !(title === "Recruiter" && /\\brecruiter\\b/i.test(primary ?? "")))));
+  const titles = uniqueLabels([...document.titles.filter(title => !establishedRole || !internship.test(title)), ...canonical]);
   if (!titles.length && /\\b(?:human resources?|hr|people operations)\\b/i.test(input)) {
     const hrSkills = ["Onboarding", "Payroll", "Employee Relations", "HR Operations", "HRIS", "HRMS", "Statutory Compliance"];
     if (hrSkills.filter(skill => suggestedSkills.includes(skill)).length >= 2) titles.push("HR Generalist");
