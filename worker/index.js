@@ -1,5 +1,4 @@
 const VERSION = "2026-07-28";
-const MCP_PROTOCOL = "2025-11-25";
 const SERVER = { name: "bengaluru-jobs", version: "1.2.1" };
 const RESUME_SEARCH = {
   name: "find_jobs_for_resume",
@@ -1170,8 +1169,8 @@ export default {
           instructions: "For job requests with a résumé, extract the candidate's job criteria and call find_jobs_for_resume across all boards by default." });
       case "initialize":
         return rpc(id, {
-          protocolVersion: ["2025-03-26", "2025-06-18", "2025-11-25"].includes(message.params?.protocolVersion)
-            ? message.params.protocolVersion : MCP_PROTOCOL,
+          protocolVersion: ["2025-03-26", "2025-06-18", "2025-11-25", VERSION].includes(message.params?.protocolVersion)
+            ? message.params.protocolVersion : VERSION,
           capabilities: { tools: {} }, serverInfo: SERVER,
         });
       case "ping":

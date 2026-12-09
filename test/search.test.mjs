@@ -148,7 +148,8 @@ test("HTTP MCP initializes, lists existing tools and returns live verification f
     { [source]: () => html(job(2)) });
   const initialized = await rpc("initialize", { protocolVersion: "2099-01-01" });
   assert.equal(initialized.result.serverInfo.version, "1.2.1");
-  assert.equal(initialized.result.protocolVersion, "2025-11-25");
+  assert.equal(initialized.result.protocolVersion, "2026-07-28");
+  assert.equal((await rpc("initialize", { protocolVersion: "2025-11-25" })).result.protocolVersion, "2025-11-25");
   const listed = await rpc("tools/list");
   assert.equal(listed.result.tools.length, 3);
   const reply = await rpc("tools/call", { name: "search_live_linkedin_jobs",
