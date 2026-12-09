@@ -1,6 +1,6 @@
 # Bengaluru Jobs MCP
 
-Search public company career feeds in Bengaluru and Hubballi using résumé skills. Searches start with the last 24 hours and widen to 72 or 96 hours when needed. A confirmed original posting date and a live application form are required. The website also checks pasted job-detail links from supported career platforms and job portals. The optional legacy job-board searches use Brave.
+Search public company career feeds in Bengaluru and Hubballi using résumé skills. The website searches the configured sources in successive batches and reports how many responded. Searches start with the last 24 hours and widen to 72 or 96 hours when needed. A confirmed original posting date and a live application form are required. The website also checks pasted job-detail links from supported career platforms and job portals. The optional legacy job-board searches use Brave.
 
 ## Set up the project once
 

@@ -162,3 +162,36 @@ test("uses the available request budget to verify candidates beyond the first el
   assert.equal(result.checked_candidates, 12);
   assert.deepEqual(result.jobs.map(job => job.listing_url), [employer + "511"]);
 });
+
+test("continuation reaches every configured employer source and checks both cities", async t => {
+  t.mock.method(Date, "now", () => +now);
+  const queriedPlaces = new Set();
+  t.mock.method(globalThis, "fetch", async (input, options) => {
+    const url = new URL(input);
+    if (url.hostname.endsWith(".myworkdayjobs.com")) {
+      assert.equal(options.method, "POST");
+      assert.equal(options.redirect, "manual");
+      queriedPlaces.add(JSON.parse(options.body).searchText);
+      return Response.json({ jobPostings: [] });
+    }
+    if (url.hostname === "ultimez.com") return new Response("No openings", { headers: { "Content-Type": "text/html" } });
+    if (url.hostname === "api.lever.co") return Response.json([]);
+    return Response.json({ jobs: [] });
+  });
+  let cursor = 0;
+  const checked = new Set();
+  let total;
+  do {
+    const result = await dispatch("/search", { source: "careers", skills: ["React"], location: "both", cursor });
+    for (const employer of result.searched_employers) {
+      assert.ok(!checked.has(employer));
+      checked.add(employer);
+    }
+    total = result.employer_sources;
+    assert.ok(result.next_cursor === null || result.next_cursor > cursor);
+    cursor = result.next_cursor;
+  } while (cursor !== null);
+  assert.ok(total > 12);
+  assert.equal(checked.size, total);
+  assert.deepEqual(queriedPlaces, new Set(["Bangalore", "Bengaluru", "Hubli", "Hubballi"]));
+});

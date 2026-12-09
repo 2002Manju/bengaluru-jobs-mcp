@@ -16,6 +16,7 @@ const RESUME_SEARCH = {
         description: "Relevant years supported by the résumé. Omit if unclear." },
       location: { type: "string", maxLength: 45, default: "both" },
       source: { type: "string", enum: ["careers", "boards"], default: "careers" },
+      cursor: { type: "integer", minimum: 0, description: "Continue from next_cursor until it is null to search every available company source." },
       experience: { type: "object", description: "Dated experience totals. Count overlapping months once and provide roles only when supported by dated entries.",
         required: ["total_months", "full_time_months", "internship_months"],
         properties: {
@@ -765,6 +766,21 @@ const CAREER_FEEDS = [
   ["ashby", "sarvam", "Sarvam AI"],
   ["ashby", "ema", "Ema"],
   ["ultimez", "ultimez", "Ultimez Technology"],
+  ["greenhouse", "fivetran", "Fivetran", "www.fivetran.com"],
+  ["greenhouse", "samsara", "Samsara", "www.samsara.com"],
+  ["greenhouse", "gitlab", "GitLab"],
+  ["greenhouse", "mixpanel", "Mixpanel"],
+  ["greenhouse", "harnessinc", "Harness", "www.harness.io"],
+  ["greenhouse", "twilio", "Twilio"],
+  ["greenhouse", "elastic", "Elastic", "jobs.elastic.co"],
+  ["greenhouse", "mongodb", "MongoDB", "www.mongodb.com"],
+  ["greenhouse", "turing", "Turing"],
+  ["workday", "External_Career_Site", "Salesforce", "salesforce.wd12.myworkdayjobs.com"],
+  ["workday", "targetcareers", "Target", "target.wd5.myworkdayjobs.com"],
+  ["workday", "jobs-and-careers", "Philips", "philips.wd3.myworkdayjobs.com"],
+  ["workday", "external_experienced", "Adobe", "adobe.wd5.myworkdayjobs.com"],
+  ["workday", "NVIDIAExternalCareerSite", "NVIDIA", "nvidia.wd5.myworkdayjobs.com"],
+  ["workday", "External", "BrowserStack", "browserstack.wd3.myworkdayjobs.com"],
 ];
 const GH_HOSTS = new Set(["job-boards.greenhouse.io", "boards.greenhouse.io"]);
 const SAFE_BOARD_HOSTS = new Set(RESUME_BOARDS.flatMap(({ domain, alias, site }) =>
@@ -790,6 +806,12 @@ function careerLink(value) {
   try { url = new URL(value); } catch { return null; }
   if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
   const host = url.hostname;
+  const workday = CAREER_FEEDS.find(([provider, site, , domain]) => provider === "workday" && domain === host &&
+    url.pathname.startsWith("/" + site + "/job/"));
+  if (workday) {
+    const id = url.pathname.match(/_([a-z0-9-]+)(?:\/apply)?\/?$/i)?.[1];
+    if (id) return { provider: "workday", key: "workday:" + host + ":" + id, url: url.origin + url.pathname };
+  }
   const ultimez = ["ultimez.com", "www.ultimez.com"].includes(host) &&
     url.pathname.match(/^\/career\/(\d+)-[a-z0-9-]+(\/apply)?\/?$/i);
   if (ultimez) return { provider: "ultimez", key: "ultimez:" + ultimez[1],
@@ -801,7 +823,7 @@ function careerLink(value) {
       url: "https://job-boards.greenhouse.io/" + slug + "/jobs/" + id };
   }
   const employer = CAREER_FEEDS.find(([provider, , , ...hosts]) => provider === "greenhouse" && hosts.includes(host));
-  if (employer && /^\/(?:company\/)?careers(?:\/|$)|^\/jobs\/search\/?$/.test(url.pathname)) {
+  if (employer && /^\/(?:company\/)?(?:careers|jobs)(?:\/|$)/.test(url.pathname)) {
     const id = url.searchParams.get("gh_jid") || url.pathname.match(/(?:[./])(\d+)\/?$/)?.[1];
     if (/^\d+$/.test(id ?? "")) {
       return { ...careerLink("https://job-boards.greenhouse.io/" + employer[1] + "/jobs/" + id),
@@ -829,12 +851,14 @@ function firstPartyFeedURL(provider, slug) {
   return "https://api.ashbyhq.com/posting-api/job-board/" + slug;
 }
 
-async function careerResponse(url, accept, budget) {
+async function careerResponse(url, accept, budget, body) {
   for (let attempt = 0; attempt < 2; attempt++) {
     if (budget.remaining <= 0) throw new Error("The verification budget was reached.");
     budget.remaining--;
     try {
-      const response = await fetch(url, { redirect: "manual", headers: { Accept: accept }, signal: AbortSignal.timeout(7000) });
+      const request = body ? { method: "POST", headers: { Accept: accept, "Content-Type": "application/json" }, body: JSON.stringify(body) }
+        : { headers: { Accept: accept } };
+      const response = await fetch(url, { ...request, redirect: "manual", signal: AbortSignal.timeout(7000) });
       if (attempt || ![429, 502, 503, 504].includes(response.status) || response.headers.has("Retry-After")) return response;
       await response.body?.cancel();
     } catch (error) {
@@ -843,8 +867,8 @@ async function careerResponse(url, accept, budget) {
   }
 }
 
-async function careerJSON(url, bytes, budget) {
-  const response = await careerResponse(url, "application/json", budget);
+async function careerJSON(url, bytes, budget, body) {
+  const response = await careerResponse(url, "application/json", budget, body);
   if (!response.ok || !response.headers.get("content-type")?.includes("json")) {
     await response.body?.cancel();
     throw new Error("The career feed could not be read.");
@@ -852,7 +876,25 @@ async function careerJSON(url, bytes, budget) {
   return JSON.parse(await readHTML(response, bytes));
 }
 
-async function employerCandidates(provider, slug, employer, now, budget) {
+async function employerCandidates([provider, slug, employer, domain], now, budget, cities) {
+  if (provider === "workday") {
+    const origin = "https://" + domain;
+    const endpoint = origin + "/wday/cxs/" + domain.split(".")[0] + "/" + slug + "/jobs";
+    const terms = cities.flatMap(city => city === "Bengaluru" ? ["Bengaluru", "Bangalore"] : ["Hubballi", "Hubli"]);
+    const pages = await Promise.allSettled(terms.map(searchText => careerJSON(endpoint, 1000000, budget,
+      { appliedFacets: {}, limit: 20, offset: 0, searchText })));
+    if (pages.every(page => page.status === "rejected")) throw new Error("The career feed could not be read.");
+    const candidates = new Map();
+    for (const page of pages) {
+      if (page.status !== "fulfilled") continue;
+      for (const posting of page.value.jobPostings ?? []) {
+        if (typeof posting.externalPath !== "string" || !posting.externalPath.startsWith("/job/")) continue;
+        const link = careerLink(origin + "/" + slug + posting.externalPath);
+        if (link) candidates.set(link.key, { link, employer, location: clean(posting.locationsText) });
+      }
+    }
+    return [...candidates.values()];
+  }
   if (provider === "ultimez") {
     const feed = "https://ultimez.com/career/?type=jobs";
     const response = await careerResponse(feed, "text/html", budget);
@@ -1049,8 +1091,17 @@ async function careerSearch(args) {
   if (!criteria.skills.length && !criteria.titles.length) throw new Error("Enter skills or a job title to search.");
   const now = Math.floor(Date.now() / 1000);
   const budget = { remaining: 45 };
-  const results = await Promise.allSettled(CAREER_FEEDS.map(async ([provider, slug, employer]) => {
-    const candidates = await employerCandidates(provider, slug, employer, now, budget);
+  const cursor = args.cursor ?? 0;
+  if (!Number.isInteger(cursor) || cursor < 0 || cursor >= CAREER_FEEDS.length) throw new Error("Invalid employer search cursor.");
+  let end = cursor;
+  let discoveryRequests = 0;
+  while (end < CAREER_FEEDS.length && discoveryRequests < 12) {
+    discoveryRequests += CAREER_FEEDS[end][0] === "workday" ? criteria.cities.length * 2 : 1;
+    end++;
+  }
+  const feeds = CAREER_FEEDS.slice(cursor, end);
+  const results = await Promise.allSettled(feeds.map(async feed => {
+    const candidates = await employerCandidates(feed, now, budget, criteria.cities);
     return candidates.flatMap(candidate => {
       if ((candidate.location && !inCareerCities(candidate.location, criteria.cities) &&
           !/^(?:india|karnataka)$/i.test(candidate.location)) || candidate.date?.seconds >= JOB_WINDOW_SECONDS) return [];
@@ -1080,8 +1131,9 @@ async function careerSearch(args) {
   const count = status => checked.filter(result => result.status === status).length;
   return { jobs: relevant.slice(0, limit), recommended: relevant.slice(0, limit),
     recommended_count: relevant.length, matching_count: relevant.length, window_hours: window,
-    searched_employers: CAREER_FEEDS.flatMap((feed, i) => results[i].status === "fulfilled" ? [feed[2]] : []),
-    partial_errors: CAREER_FEEDS.flatMap((feed, i) => results[i].status === "rejected" ? [{ company: feed[2] }] : []),
+    searched_employers: feeds.flatMap((feed, i) => results[i].status === "fulfilled" ? [feed[2]] : []),
+    partial_errors: feeds.flatMap((feed, i) => results[i].status === "rejected" ? [{ company: feed[2] }] : []),
+    next_cursor: end < CAREER_FEEDS.length ? end : null, employer_sources: CAREER_FEEDS.length,
     city_counts: Object.fromEntries(criteria.cities.map(city => [city, relevant.filter(job => inCareerCities(job.location, [city])).length])),
     eligible_candidates: eligible, checked_candidates: checked.length, unchecked_candidate_count: eligible - checked.length,
     date_unverified_count: count("date_unverified"), application_unverified_count: count("application_unverified"),
@@ -1515,9 +1567,31 @@ form.addEventListener("submit", async event => {
   results.replaceChildren();
   status.textContent = "Searching company career feeds…";
   try {
-    const response = await fetch("/search", { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify(criteria) });
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error ?? "The search failed. Try again.");
+    const jobs = new Map();
+    const data = { searched_employers: [], partial_errors: [], city_counts: {}, window_hours: 24,
+      date_unverified_count: 0, application_unverified_count: 0, link_unverified_count: 0,
+      experience_mismatch_count: 0, unchecked_candidate_count: 0 };
+    let cursor = 0;
+    do {
+      const response = await fetch("/search", { method: "POST", headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ ...criteria, cursor, limit: 20 }) });
+      const batch = await response.json();
+      if (!response.ok) throw new Error(batch.error ?? "The search failed. Try again.");
+      for (const job of batch.jobs ?? []) jobs.set(job.listing_url, job);
+      data.searched_employers.push(...batch.searched_employers);
+      data.partial_errors.push(...batch.partial_errors);
+      for (const key of ["date_unverified_count", "application_unverified_count", "link_unverified_count",
+                         "experience_mismatch_count", "unchecked_candidate_count"]) data[key] += batch[key] ?? 0;
+      data.window_hours = Math.max(data.window_hours, batch.window_hours);
+      cursor = batch.next_cursor;
+      data.employer_sources = batch.employer_sources;
+      if (cursor != null) status.textContent = "Checking employer sources… " + cursor + " of " + batch.employer_sources + " searched.";
+    } while (cursor != null);
+    data.recommended = [...jobs.values()].sort((a, b) => Number(a.age_seconds >= 86400) - Number(b.age_seconds >= 86400) ||
+      b.fit_score - a.fit_score || a.age_seconds - b.age_seconds);
+    data.recommended_count = data.recommended.length;
+    if (city.value !== "Hubballi") data.city_counts.Bengaluru = data.recommended.filter(job => /\\b(?:bengaluru|bangalore)\\b/i.test(job.location)).length;
+    if (city.value !== "Bengaluru") data.city_counts.Hubballi = data.recommended.filter(job => /\\b(?:hubballi|hubli)\\b/i.test(job.location)).length;
     const count = data.recommended_count;
     status.textContent = count ? count + (count === 1 ? " recent match." : " recent matches.")
       : "No listings passed the posting-date and application checks within " + data.window_hours + " hours.";
@@ -1525,7 +1599,7 @@ form.addEventListener("submit", async event => {
     if (data.link_unverified_count || data.application_unverified_count) status.textContent += " Some listings could not be verified on their job boards.";
     if (data.experience_mismatch_count) status.textContent += " Skipped " + data.experience_mismatch_count + " with a different experience requirement.";
     if (data.city_counts) status.textContent += " " + Object.entries(data.city_counts).map(([city, count]) => city + " " + count).join(" · ") + ".";
-    if (data.searched_employers) status.textContent += " " + data.searched_employers.length + " employer feeds responded.";
+    status.textContent += " " + data.searched_employers.length + " of " + data.employer_sources + " employer sources responded.";
     if (data.partial_errors?.length) status.textContent += " Some career feeds could not be read.";
     if (data.unchecked_candidate_count) status.textContent += " Some candidates were outside the verification limit.";
     showJobs("Verified recent matches", data.recommended);
@@ -1643,7 +1717,7 @@ export default {
     switch (message.method) {
       case "server/discover":
         return rpc(id, { supportedVersions: [VERSION], capabilities: { tools: {} }, serverInfo: SERVER,
-          instructions: "For job requests with a résumé, extract the candidate's job criteria and call find_jobs_for_resume for company career feeds by default. Use check_job_link for a pasted public listing." });
+          instructions: "For job requests with a résumé, extract the candidate's job criteria and call find_jobs_for_resume for company career feeds by default. Continue with next_cursor until it is null, then combine verified results by listing URL. Use check_job_link for a pasted public listing." });
       case "initialize":
         return rpc(id, {
           protocolVersion: ["2025-03-26", "2025-06-18", "2025-11-25", VERSION].includes(message.params?.protocolVersion)
