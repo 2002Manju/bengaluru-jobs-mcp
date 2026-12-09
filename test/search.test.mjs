@@ -153,6 +153,37 @@ test("verifies candidates without an indexed city and still requires live locati
   assert.equal(data.date_unverified_count, 3);
 });
 
+test("HR listings with generic index titles must prove their role on the live page", async t => {
+  const valid = "https://www.naukri.com/job-listings-fixture-company-1501";
+  const wrongRole = "https://www.naukri.com/job-listings-fixture-company-1502";
+  const category = "https://www.naukri.com/hr-recruiter-jobs-in-bengaluru";
+  const indeed = "https://in.indeed.com/viewjob?jk=123abc";
+  const tracked = "https://in.indeed.com/rc/clk?jk=123abc&from=search";
+  const otherDomain = "https://example.test/job-listings-fixture-company-1503";
+  const seen = [];
+  const page = (url, name, datePosted = job(3).datePosted) => () => {
+    seen.push(url);
+    return html(job(3, { title: name, datePosted }));
+  };
+  installFixtures(t, query => {
+    const urls = query.includes("naukri.com") ? [valid, wrongRole, category, otherDomain]
+      : query.includes("in.indeed.com") ? [tracked] : [];
+    return urls.map(url => ({ url, title: "Careers at Fixture Employer" }));
+  }, {
+    [valid]: page(valid, "HR - Operations Associate"),
+    [wrongRole]: page(wrongRole, "Software Engineer"),
+    [indeed]: page(indeed, "Talent Acquisition Specialist", null),
+  });
+  const { data } = await website({ titles: ["HR Recruiter", "HR Operations Specialist"], location: city });
+  assert.deepEqual(new Set(seen), new Set([valid, wrongRole, indeed]));
+  assert.deepEqual(data.jobs.map(item => item.listing_url), [valid]);
+  assert.equal(data.date_unverified_count, 2);
+  assert.deepEqual(data.discovery_by_platform.Naukri, {
+    live_title_required: 2, search_or_category_url: 1, unsupported_listing_url: 1,
+  });
+  assert.deepEqual(data.discovery_by_platform["Indeed India"], { live_title_required: 1 });
+});
+
 test("uses unspent first-pass checks for candidates discovered in the wider window", async t => {
   const links = Array.from({ length: 7 }, (_, i) => linkedin(1400 + i));
   installFixtures(t, (query, freshness) => query.includes("in.linkedin.com") && freshness === "pw" ?

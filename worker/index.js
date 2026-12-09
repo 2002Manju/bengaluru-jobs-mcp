@@ -53,7 +53,7 @@ const BOARDS = new Map([
 const RESUME_BOARDS = [
   { name: "LinkedIn", domain: "linkedin.com", site: "in.linkedin.com", path: /^\/jobs\/view\/[^/]+\/?$/ },
   { name: "Naukri", domain: "naukri.com", path: /^\/job-listings-[^/]+-\d+\/?$/ },
-  { name: "Indeed India", domain: "indeed.com", site: "in.indeed.com", path: /^\/viewjob\/?$/ },
+  { name: "Indeed India", domain: "indeed.com", site: "in.indeed.com", path: /^\/(?:viewjob|rc\/clk)\/?$/ },
   { name: "Foundit", domain: "foundit.in", path: /^\/job\/[^/]+-\d+\/?$/ },
   { name: "Wellfound", domain: "wellfound.com", path: /^\/jobs\/\d+(?:-[^/]+)?\/?$/ },
   { name: "Cutshort", domain: "cutshort.io", path: /^\/job\/[^/]+(?:\/[^/]+)*\/?$/ },
@@ -224,6 +224,7 @@ function listInput(values, count, length) {
 
 function roleTerms(value) {
   const source = value.toLowerCase()
+    .replace(/[\s\-–—_]+/g, " ")
     .replace(/\bhrbp\b/g, "human resources business partner")
     .replace(/\bh\.?\s*r\.?(?=\s|$|[-–—:/])/g, "human resources")
     .replace(/\bhuman resource\b/g, "human resources")
@@ -263,9 +264,19 @@ function placesFromSchema(schema) {
   }).filter(Boolean);
 }
 
+function unsupportedIndexRoute(value) {
+  let pathname;
+  try { pathname = new URL(value).pathname; }
+  catch { return "unsupported_listing_url"; }
+  if (/^\/(?:search|role|roles|companies|internships)(?:\/|$)|^\/[^/]+-(?:jobs?|internships)(?:-(?:in|for|near)(?:-|\/|$)|\/?$)/i.test(pathname)) {
+    return "search_or_category_url";
+  }
+  return "unsupported_listing_url";
+}
+
 function resumeListing(row, board, titles, location, now) {
   let link = boardLink(row?.url, board);
-  if (!link) return null;
+  if (!link) return { discovery: unsupportedIndexRoute(row?.url) };
   const indexedSchema = postingSchema(row);
   const schema = indexedSchema?.url && (!boardLink(indexedSchema.url, board) ||
       listingKey(boardLink(indexedSchema.url, board)) !== listingKey(link)) ? null : indexedSchema;
@@ -274,9 +285,8 @@ function resumeListing(row, board, titles, location, now) {
   const post = board.type === "hiring_post";
   const title = clean(schema?.title) || heading.split(/\s+[|–—]\s+|\s+-\s+(?!\d)|\s+at\s+/i)[0];
   const evidence = [heading, ...snippets].join(" ");
-  const roles = titles.filter(role => matchesRole(post ? evidence : title, role) ||
+  const indexedRoleMatches = titles.some(role => matchesRole(post ? evidence : title, role) ||
     (!post && matchesRole(new URL(link).pathname, role)));
-  if (!roles.length) return null;
   const places = placesFromSchema(schema);
   // Indexed locations can be missing or stale. Use them to order checks;
   // the live listing must independently confirm the selected location.
@@ -285,11 +295,15 @@ function resumeListing(row, board, titles, location, now) {
   const indexedDate = postingDate(schema?.originalDatePosted ?? schema?.datePosted, now);
   if (post) {
     const direct = evidence.match(/\bhttps:\/\/(?:[a-z]+\.)?linkedin\.com\/jobs\/view\/(?:[^/\s<>]+-)?(\d+)/i)?.[1];
-    if (!direct) return null;
+    if (!direct) return { discovery: "post_without_job_link" };
     link = `https://www.linkedin.com/jobs/view/${direct}/`;
     board = RESUME_BOARDS[0];
   }
-  return { board, link, roles, indexedLocationMatches, indexedDate: post ? null : indexedDate,
+  // Search-result titles may be truncated or replaced by the portal's page title.
+  // The live JobPosting title still has to match one of the requested roles.
+  return { board, link, roles: titles, indexedRoleMatches, indexedLocationMatches,
+    discovery: indexedRoleMatches ? "matching_indexed_title" : "live_title_required",
+    indexedDate: post ? null : indexedDate,
     indexedClosed: !post && jobUnavailable(schema, [heading, ...snippets], now),
     indexedApply: !post && /\b(?:apply now|easy apply|quick apply)\b/i.test(evidence), post };
 }
@@ -562,11 +576,17 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
         try {
           const rows = await fetchListings(env, query, freshness);
           searched.add(board.name);
-          if (!indexedRows.has(board.name)) indexedRows.set(board.name, new Set());
+          if (!indexedRows.has(board.name)) indexedRows.set(board.name, new Map());
+          const observations = indexedRows.get(board.name);
           for (const row of rows) {
-            if (typeof row?.url === "string") indexedRows.get(board.name).add(row.url);
             const candidate = resumeListing(row, board, titles, location, now);
-            if (!candidate) continue;
+            if (typeof row?.url === "string") {
+              const previous = observations.get(row.url);
+              if (!previous || candidate.indexedRoleMatches || (candidate.link && !previous.link)) {
+                observations.set(row.url, { reason: candidate.discovery, link: Boolean(candidate.link) });
+              }
+            }
+            if (!candidate.link) continue;
             const key = listingKey(candidate.link);
             const existing = candidates.get(key);
             if (existing) {
@@ -582,6 +602,7 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
               }
               existing.indexedClosed ||= candidate.indexedClosed;
               existing.indexedApply ||= candidate.indexedApply;
+              existing.indexedRoleMatches ||= candidate.indexedRoleMatches;
               existing.indexedLocationMatches ||= candidate.indexedLocationMatches;
               if (existing.indexedClosed) checked.set(key, { status: "closed" });
             } else {
@@ -609,7 +630,8 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
       groups.get(name).push([key, candidate]);
     }
     for (const group of groups.values()) {
-      group.sort(([, a], [, b]) => Number(Boolean(b.indexedDate)) - Number(Boolean(a.indexedDate)) ||
+      group.sort(([, a], [, b]) => Number(b.indexedRoleMatches) - Number(a.indexedRoleMatches) ||
+        Number(Boolean(b.indexedDate)) - Number(Boolean(a.indexedDate)) ||
         Number(b.indexedLocationMatches) - Number(a.indexedLocationMatches) ||
         Number(b.indexedApply) - Number(a.indexedApply));
     }
@@ -654,6 +676,11 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
     ...ranked, window_hours: window / 3600,
     attempted_platforms: names, searched_platforms: names.filter(name => searched.has(name)),
     search_index_rows_by_platform: Object.fromEntries(names.map(name => [name, indexedRows.get(name)?.size ?? 0])),
+    discovery_by_platform: Object.fromEntries(names.map(name => {
+      const counts = {};
+      for (const { reason } of indexedRows.get(name)?.values() ?? []) counts[reason] = (counts[reason] ?? 0) + 1;
+      return [name, counts];
+    })),
     indexed_candidates_by_platform: Object.fromEntries(names.map(name =>
       [name, [...candidates.values()].filter(candidate => candidate.board.name === name).length])),
     date_unverified: [], date_unverified_count: count("date_unverified"),
