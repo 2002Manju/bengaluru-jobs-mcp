@@ -165,10 +165,6 @@ function queryText(value) {
   return value.replace(/[^\p{L}\p{N}+# ]/gu, " ");
 }
 
-function queryCity(value) {
-  return /^(bengaluru|bangalore)$/i.test(value) ? "(Bengaluru OR Bangalore)" : queryText(value);
-}
-
 async function fetchListings(env, query, freshness) {
   const key = env.BRAVE_SEARCH_API_KEY?.trim();
   if (!key) {
@@ -544,12 +540,8 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
   const searched = new Set();
   const errors = [];
   const now = Math.floor(Date.now() / 1000);
-  const phrases = [...new Set(titles.flatMap(title => {
-    const original = queryText(title).trim();
-    const alternate = original.replace(/\b(?:developer|engineer)\b/i, word => /^developer$/i.test(word) ? "engineer" : "developer");
-    return [original, alternate];
-  }))];
-  const roleQuery = phrases.map(phrase => '"' + phrase + '"').join(" OR ");
+  const indexedRows = new Map();
+  const cityQuery = /^bengaluru$/i.test(location) ? "Bangalore" : queryText(location);
   let supplementalRequests = 4;
   function reserve() {
     if (!supplementalRequests) return false;
@@ -559,15 +551,17 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
   const verified = () => [...checked.values()].flatMap(result => result.job ? [result.job] : []);
   const count = state => [...checked.values()].filter(result => result.status === state).length;
 
-  async function collect(freshness) {
-    for (let start = 0; start < boards.length; start += 3) {
-      await Promise.all(boards.slice(start, start + 3).map(async board => {
+  async function collect(freshness, queries) {
+    for (let start = 0; start < queries.length; start += 3) {
+      await Promise.all(queries.slice(start, start + 3).map(async ({ board, title }) => {
         const site = board.site ?? board.domain;
-        const query = `site:${site} ${phrases.length > 1 ? '(' + roleQuery + ')' : roleQuery} ${queryCity(location)}${board.type ? " hiring" : ""}`;
+        const query = `site:${site} ${queryText(title).trim()} ${cityQuery}${board.type ? " hiring" : ""}`;
         try {
           const rows = await fetchListings(env, query, freshness);
           searched.add(board.name);
+          if (!indexedRows.has(board.name)) indexedRows.set(board.name, new Set());
           for (const row of rows) {
+            if (typeof row?.url === "string") indexedRows.get(board.name).add(row.url);
             const candidate = resumeListing(row, board, titles, location, now);
             if (!candidate) continue;
             const key = listingKey(candidate.link);
@@ -627,12 +621,19 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
     }
   }
 
-  await collect(maximumAge > 86400 && singleBoard ? "pw" : "pd");
+  const primary = boards.map(board => ({ board, title: titles[0] }));
+  await collect(maximumAge > 86400 && singleBoard ? "pw" : "pd", primary);
   await verify(singleBoard ? 18 : 10);
   if (!singleBoard && (rankJobs(verified(), skills, years, limit, 86400).recommended_count < limit ||
                        new Set(boards.map(board => board.name)).size > searched.size)) {
-    await collect("pw");
-    await verify(14);
+    await collect("pw", primary);
+    const secondary = titles.slice(1);
+    // Allocate additional queries to distinct portals so candidate fetches
+    // and application checks still fit within the Worker subrequest budget.
+    const extra = secondary.length ? boards.filter(board => !board.type).slice(0, 8)
+      .map((board, index) => ({ board, title: secondary[index % secondary.length] })) : [];
+    if (extra.length) await collect("pw", extra);
+    await verify(14 - extra.length);
   }
   if (!searched.size) throw new Error(errors[0]?.error ?? "The job board search failed.");
 
@@ -646,6 +647,7 @@ async function searchResume(env, args, boards = SEARCH_BOARDS, maximumAge = JOB_
   return {
     ...ranked, window_hours: window / 3600,
     attempted_platforms: names, searched_platforms: names.filter(name => searched.has(name)),
+    search_index_rows_by_platform: Object.fromEntries(names.map(name => [name, indexedRows.get(name)?.size ?? 0])),
     indexed_candidates_by_platform: Object.fromEntries(names.map(name =>
       [name, [...candidates.values()].filter(candidate => candidate.board.name === name).length])),
     date_unverified: [], date_unverified_count: count("date_unverified"),

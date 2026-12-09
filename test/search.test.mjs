@@ -87,8 +87,11 @@ test("wider discovery reaches every portal and expands only as far as needed", a
     query.includes("naukri.com") && freshness === "pw" ? [indexed(source)] : [],
   { [source]: () => html(job(60)) });
   const { data } = await website({ titles: [role, "Backend Developer"], location: city, limit: 1 });
-  assert.equal(calls.length, 22);
-  assert.ok(calls.every(({ query }) => query.includes("Backend Developer") && query.includes("Bengaluru OR Bangalore")));
+  assert.equal(calls.length, 30);
+  assert.ok(calls.every(({ query }) => query.endsWith("Bangalore") || query.endsWith("Bangalore hiring")));
+  assert.ok(calls.some(({ query }) => query === "site:naukri.com Backend Developer Bangalore"));
+  assert.ok(calls.some(({ freshness, query }) => freshness === "pw" &&
+    query === "site:naukri.com Full Stack Developer Bangalore"));
   assert.equal(data.window_hours, 72);
   assert.equal(data.jobs[0].posting_date, job(60).datePosted);
   assert.equal(data.within_24_hours, 0);
