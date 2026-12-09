@@ -831,8 +831,9 @@ function firstPartyFeedURL(provider, slug) {
 
 async function careerResponse(url, accept, budget) {
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (budget.remaining <= 0) throw new Error("The verification budget was reached.");
+    budget.remaining--;
     try {
-      if (budget.remaining-- <= 0) throw new Error("The verification budget was reached.");
       const response = await fetch(url, { redirect: "manual", headers: { Accept: accept }, signal: AbortSignal.timeout(7000) });
       if (attempt || ![429, 502, 503, 504].includes(response.status) || response.headers.has("Retry-After")) return response;
       await response.body?.cancel();
@@ -1057,15 +1058,19 @@ async function careerSearch(args) {
       return fit.accepted || !candidate.description ? [{ ...candidate, score: fit.score }] : [];
     }).sort((a, b) => b.score - a.score || Number(Boolean(b.date)) - Number(Boolean(a.date)));
   }));
-  // One public listing check per employer first. Leave room for redirects,
-  // application-page reads and the single retry within the Worker request limit.
+  // Take one listing from each employer first, then use the remaining
+  // request budget for more listings, redirects and application checks.
   const queues = results.flatMap(result => result.status === "fulfilled" && result.value.length ? [result.value] : []);
   const eligible = queues.reduce((sum, queue) => sum + queue.length, 0);
-  const sample = [];
-  while (sample.length < 11 && queues.some(queue => queue.length)) {
-    for (const queue of queues) if (queue.length && sample.length < 11) sample.push(queue.shift());
+  const ordered = [];
+  while (queues.some(queue => queue.length)) {
+    for (const queue of queues) if (queue.length) ordered.push(queue.shift());
   }
-  const checked = await Promise.all(sample.map(candidate => verifyCareerCandidate(candidate, criteria, now, budget)));
+  const checked = [];
+  while (checked.length < ordered.length && budget.remaining > 0) {
+    const batch = ordered.slice(checked.length, checked.length + Math.min(5, budget.remaining));
+    checked.push(...await Promise.all(batch.map(candidate => verifyCareerCandidate(candidate, criteria, now, budget))));
+  }
   const unique = new Map(checked.filter(result => result.job).map(result => [result.key, result.job]));
   const ranked = [...unique.values()].sort((a, b) => Number(a.age_seconds >= 86400) - Number(b.age_seconds >= 86400) ||
     b.fit_score - a.fit_score || a.age_seconds - b.age_seconds);

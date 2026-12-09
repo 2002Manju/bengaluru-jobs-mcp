@@ -143,3 +143,22 @@ test("checks a Hubballi employer's public careers page and same-job application"
   assert.equal(result.city_counts.Hubballi, 1);
   assert.equal(result.jobs[0].apply_link, link + "apply/");
 });
+
+test("uses the available request budget to verify candidates beyond the first eleven", async t => {
+  t.mock.method(Date, "now", () => +now);
+  const rows = Array.from({ length: 12 }, (_, i) => ({ id: 500 + i, title: "Product Engineer",
+    location: { name: "Hubballi" }, content: "Build React and TypeScript interfaces.", first_published: recent }));
+  t.mock.method(globalThis, "fetch", async input => {
+    const url = new URL(input);
+    if (url.hostname === "boards-api.greenhouse.io") return Response.json({ jobs: url.pathname.includes("/rubrik/") ? rows : [] });
+    if (url.hostname === "api.ashbyhq.com") return Response.json({ jobs: [] });
+    if (url.hostname === "api.lever.co") return Response.json([]);
+    if (url.hostname === "ultimez.com") return new Response("No openings", { headers: { "Content-Type": "text/html" } });
+    const id = Number(url.pathname.split("/").at(-1));
+    return html(schema(id), id === 511 ? applyForm : "");
+  });
+  const result = await dispatch("/search", { source: "careers", skills: ["React", "TypeScript"], location: "Hubballi" });
+  assert.equal(result.unchecked_candidate_count, 0);
+  assert.equal(result.checked_candidates, 12);
+  assert.deepEqual(result.jobs.map(job => job.listing_url), [employer + "511"]);
+});
