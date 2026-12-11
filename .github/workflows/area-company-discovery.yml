@@ -44,9 +44,27 @@ jobs:
             const url = 'https://www.bangalorestartupmap.com/';
             const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
             const page = await response.text();
+            const scripts = [...page.matchAll(/<script\b([^>]*)>/gi)].map(m => m[1].slice(0, 260));
+            const i = page.toLowerCase().indexOf('hsr layout');
+            const fieldNames = [...new Set([...page.matchAll(/["']([A-Za-z_][A-Za-z0-9_]{2,25})["']\s*:/g)].map(m => m[1]))].slice(0, 70);
             console.log(JSON.stringify({ provider: 'Bangalore Startup Map', status: response.status,
-              htmlBytes: page.length, publicDataLink: /href=["'][^"']+\.(?:geojson|json|csv)(?:[?"'])/i.test(page) }));
+              htmlBytes: page.length, scripts: scripts.slice(0, 20), fieldNames,
+              hsrContext: i < 0 ? null : page.slice(Math.max(i - 85, 0), i + 180) }));
           } catch (error) {
             console.log(JSON.stringify({ provider: 'Bangalore Startup Map', status: 'unavailable', error: error.name }));
+          }
+          for (const [name,url] of [
+            ['OpenStreetMap', 'https://overpass-api.de/api/interpreter?data=' + encodeURIComponent('[out:json][timeout:8];node["office"="it"](12.90,77.63,12.92,77.66);out tags;')],
+            ['Public reader', 'https://r.jina.ai/https://www.fampay.in/'],
+            ['Hubballi portfolio', 'https://deshpandestartups.org/portfolio/']
+          ]) {
+            try {
+              const r = await fetch(url, {signal: AbortSignal.timeout(9000)});
+              const page = await r.text();
+              const type = r.headers.get('content-type');
+              console.log(JSON.stringify({ name, status:r.status, type, bytes: page.length,
+                hasCareerLinks: /careers|jobs/.test(page), hasDirectoryRecords: /list|portfolio|companies|startups/.test(page),
+                errorTitle:r.ok ? undefined : (page.match(/<title>([^<]{1,120})<\/title>/i)?.[1] ?? page.slice(0,120)) }));
+            } catch(error) { console.log(JSON.stringify({name,error:error.name})); }
           }
           NODE
