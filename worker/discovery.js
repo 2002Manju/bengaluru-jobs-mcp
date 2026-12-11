@@ -83,7 +83,8 @@ export function deduplicateCompanies(rows) {
     const name = typeof row.name === "string" ? row.name.trim().slice(0, 120) : "";
     if (!name) continue;
     const website = publicWebsite(row.website);
-    const hostname = website?.hostname.replace(/^www\./i, "");
+    const board = careerBoard(website?.href);
+    const hostname = board?.url ?? website?.hostname.replace(/^www\./i, "");
     const nameKey = name.toLowerCase().replace(/[^a-z0-9]/g, "");
     const key = hostname || nameKey;
     if (!key) continue;
