@@ -286,7 +286,7 @@ function placesFromSchema(schema) {
   return [].concat(schema?.jobLocation ?? []).map(item => {
     const address = item?.address;
     const locality = clean(address?.addressLocality);
-    if (!inArea(locality, ["HSR Layout"]) && inArea(clean(address?.streetAddress), ["HSR Layout"])) {
+    if (!inCareerCities(locality, ["HSR Layout"]) && inCareerCities(clean(address?.streetAddress), ["HSR Layout"])) {
       return ["HSR Layout", locality].filter(Boolean).join(", ");
     }
     return locality || clean(address?.addressRegion) || clean(address);
