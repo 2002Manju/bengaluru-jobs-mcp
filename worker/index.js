@@ -825,7 +825,8 @@ async function employerCandidates([provider, slug, employer, domain], now, budge
   if (provider === "workday") {
     const origin = "https://" + domain;
     const endpoint = origin + "/wday/cxs/" + domain.split(".")[0] + "/" + slug + "/jobs";
-    const terms = cities.flatMap(city => city === "Bengaluru" ? ["Bengaluru", "Bangalore"] : ["Hubballi", "Hubli"]);
+    const terms = cities.flatMap(city => city === "Bengaluru" ? ["Bengaluru", "Bangalore"]
+      : city === "HSR Layout" ? ["HSR Layout", "HSR Bengaluru"] : ["Hubballi", "Hubli"]);
     const pages = await Promise.allSettled(terms.map(searchText => careerJSON(endpoint, 1000000, budget,
       { appliedFacets: {}, limit: 20, offset: 0, searchText })));
     if (pages.every(page => page.status === "rejected")) throw new Error("The career feed could not be read.");
@@ -1051,7 +1052,8 @@ async function careerSearch(args) {
         const fit = matchesCareerProfile(candidate.title ?? "", candidate.description ?? "", criteria);
         return fit.accepted || !candidate.description ? [{ ...candidate, score: fit.score }] : [];
       }).sort((a, b) => b.score - a.score || Number(Boolean(b.date)) - Number(Boolean(a.date))) : [];
-      return { ...career, status: "checked", openings: candidates.length, candidates: matching };
+      const openings = candidates.filter(candidate => inCareerCities(candidate.location, criteria.cities)).length;
+      return { ...career, status: "checked", openings, candidates: matching };
     } catch {
       return { company, career_page: career?.career_page ?? null, status: "unavailable", openings: null, candidates: [] };
     }
@@ -1568,7 +1570,7 @@ form.addEventListener("submit", async event => {
       };
       for (const company of data.companies) {
         const item = element("li", company.name + " · " + company.location + " · " + (labels[company.status] ?? company.status));
-        if (company.openings !== null) item.append(document.createTextNode(" · " + company.openings + " listed openings"));
+        if (company.openings !== null) item.append(document.createTextNode(" · " + company.openings + " listed openings in the selected area"));
         for (const [label, url] of [["Website", company.website], ["Careers", company.career_page]]) {
           if (!url) continue;
           const link = element("a", label);
