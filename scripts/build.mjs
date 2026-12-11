@@ -17,5 +17,6 @@ await Promise.all([mkdir("dist/server", { recursive: true }), mkdir("dist/.opena
 await Promise.all([
   writeFile("dist/server/index.js", worker),
   copyFile("worker/experience.js", "dist/server/experience.js"),
+  copyFile("worker/discovery.js", "dist/server/discovery.js"),
   copyFile(".openai/hosting.json", "dist/.openai/hosting.json"),
 ]);
