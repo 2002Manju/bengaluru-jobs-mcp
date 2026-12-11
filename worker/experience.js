@@ -17,7 +17,7 @@ export function estimateResumeExperience(text, today = new Date()) {
   let section = "";
   let heading = "";
   let needsReview = false;
-  const position = /\b(?:developer|engineer|recruiter|executive|specialist|analyst|intern|associate|manager|consultant|coordinator|assistant|designer|lead)\b/i;
+  const position = /\b(?:developer|engineer|recruiter|generalist|executive|specialist|analyst|intern|associate|manager|consultant|coordinator|assistant|designer|lead)\b/i;
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
