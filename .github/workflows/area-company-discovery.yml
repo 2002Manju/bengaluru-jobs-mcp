@@ -27,3 +27,26 @@ jobs:
           assert.match(html, /Discover companies and jobs/);
           assert.match(html, /<option>HSR Layout<\/option>/);
           NODE
+      - name: Probe live directory coverage with synthetic criteria
+        run: |
+          node --input-type=module <<'NODE'
+          import worker from './dist/server/index.js';
+          for (const location of ['HSR Layout', 'Hubballi', 'Bengaluru']) {
+            const response = await worker.fetch(new Request('https://fixture.invalid/search', {
+              method: 'POST', headers: { Origin: 'https://fixture.invalid', 'Content-Type': 'application/json' },
+              body: JSON.stringify({ source: 'careers', location }),
+            }), {});
+            const result = await response.json();
+            console.log(JSON.stringify({ location, status: response.status, discovered: result.employer_sources,
+              checked: result.searched_employers?.length, directoryStatus: result.discovery_sources }));
+          }
+          try {
+            const url = 'https://www.bangalorestartupmap.com/';
+            const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+            const page = await response.text();
+            console.log(JSON.stringify({ provider: 'Bangalore Startup Map', status: response.status,
+              htmlBytes: page.length, publicDataLink: /href=["'][^"']+\.(?:geojson|json|csv)(?:[?"'])/i.test(page) }));
+          } catch (error) {
+            console.log(JSON.stringify({ provider: 'Bangalore Startup Map', status: 'unavailable', error: error.name }));
+          }
+          NODE
