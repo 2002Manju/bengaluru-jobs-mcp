@@ -1032,7 +1032,15 @@ async function careerSearch(args) {
   const criteria = careerCriteria(args);
   const now = Math.floor(Date.now() / 1000);
   const budget = { remaining: 45 };
-  const discovery = await discoverCompanies(criteria.cities, (url, bytes) => careerJSON(url, bytes, budget));
+  const discovery = await discoverCompanies(criteria.cities, (url, bytes) => careerJSON(url, bytes, budget),
+    async (url, bytes) => {
+      const response = await careerResponse(url, "text/html", budget);
+      if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) {
+        await response.body?.cancel();
+        throw new Error("The directory page could not be read.");
+      }
+      return readHTML(response, bytes);
+    });
   const cursor = args.cursor ?? 0;
   if (!Number.isInteger(cursor) || cursor < 0 || cursor > discovery.companies.length) throw new Error("Invalid employer search cursor.");
   const end = Math.min(discovery.companies.length, cursor + 4);
@@ -1582,6 +1590,16 @@ form.addEventListener("submit", async event => {
         list.append(item);
       }
       companyResults.append(list);
+      const credited = data.discovery_sources.filter(source => source.url && source.status === "read");
+      for (const source of credited) {
+        const credit = element("p", "Company directory: ", "hint");
+        const link = element("a", source.name);
+        link.href = source.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        credit.append(link);
+        companyResults.append(credit);
+      }
     }
     if (data.partial_errors?.length) status.textContent += " Some career feeds could not be read.";
     if (data.unchecked_candidate_count) status.textContent += " Some candidates were outside the verification limit.";
