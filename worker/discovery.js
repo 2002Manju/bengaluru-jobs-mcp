@@ -100,11 +100,48 @@ export function deduplicateCompanies(rows) {
   return [...map.values()].sort((a, b) => a.name.localeCompare(b.name, "en"));
 }
 
-async function readDirectory(key, loader) {
+
+export const STARTUP_MAP = "https://www.bangalorestartupmap.com/";
+
+export function companiesFromStartupMap(markup, areas) {
+  // Read the site’s public page data as JSON. Never execute downloaded scripts.
+  const chunks = [...markup.matchAll(/self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g)];
+  if (!chunks.length) throw new Error("The startup map did not expose public company records.");
+  const data = chunks.map(chunk => JSON.parse(chunk[1])).join("\n");
+  const stack = [];
+  for (const line of data.split("\n")) {
+    const record = line.match(/^[0-9a-f]+:(.+)$/i);
+    if (!record) continue;
+    try { stack.push(JSON.parse(record[1])); } catch { /* Non-JSON React Flight records. */ }
+  }
+  const rows = [];
+  let foundDirectory = false;
+  while (stack.length) {
+    const value = stack.pop();
+    if (!value || typeof value !== "object") continue;
+    if (Array.isArray(value.startups)) {
+      foundDirectory = true;
+      for (const company of value.startups) {
+        if (!company?.name || !company.area ||
+            /^(?:vc|investor|angel|coworking|accelerator|incubator)\b/i.test(company.kind ?? "")) continue;
+        const activities = [company.sector, company.tagline, ...(Array.isArray(company.tags) ? company.tags : [])].join(" ");
+        if (!TECH.test(activities)) continue;
+        const location = [company.hsr_location, company.area, "Bengaluru"].filter(Boolean).join(", ");
+        if (!inArea(location, areas)) continue;
+        rows.push({ name: company.name, location, website: company.website, source: "Bangalore Startup Map" });
+      }
+    }
+    stack.push(...Object.values(value));
+  }
+  if (!foundDirectory) throw new Error("The startup map's company records have changed format.");
+  return rows;
+}
+
+async function readDirectory(key, loader, ttl = CACHE_MS) {
   const hit = directoryCache.get(key);
   if (hit && hit.until > Date.now()) return hit.value;
   const value = loader();
-  directoryCache.set(key, { value, until: Date.now() + CACHE_MS });
+  directoryCache.set(key, { value, until: Date.now() + ttl });
   try { return await value; }
   catch (error) {
     if (directoryCache.get(key)?.value === value) directoryCache.delete(key);
@@ -112,9 +149,9 @@ async function readDirectory(key, loader) {
   }
 }
 
-export async function discoverCompanies(areas, requestJSON) {
+export async function discoverCompanies(areas, requestJSON, requestText) {
   const queries = areas.map(area => ["OpenStreetMap · " + area, () => {
-    const q = '[out:json][timeout:12];nwr["office"~"^(company|it|telecommunication)$"]["name"](' + AREA_BOUNDS[area] + ');out tags;';
+    const q = '[out:json][timeout:10];node["office"="it"](' + AREA_BOUNDS[area] + ');out tags;';
     return readDirectory("osm:" + area, async () => {
       const url = "https://overpass-api.de/api/interpreter?data=" + encodeURIComponent(q);
       return osmCompanies(await requestJSON(url, 9000000), area);
@@ -126,11 +163,17 @@ export async function discoverCompanies(areas, requestJSON) {
       requestJSON("https://yc-oss.github.io/api/companies/all.json", 16000000));
     return ycCompanies(all, cityAreas);
   }]);
+  if (requestText && areas.some(area => area === "HSR Layout" || area === "Bengaluru")) {
+    queries.unshift(["Bangalore Startup Map", async () => {
+      const markup = await readDirectory("startup-map:public", () => requestText(STARTUP_MAP, 3500000), 7 * 24 * 60 * 60 * 1000);
+      return companiesFromStartupMap(markup, areas);
+    }, STARTUP_MAP]);
+  }
   const traces = await Promise.allSettled(queries.map(([, fetchCompanies]) => fetchCompanies()));
   return {
     companies: deduplicateCompanies(traces.flatMap(result => result.status === "fulfilled" ? result.value : [])),
-    discovery_sources: queries.map(([name], index) => ({
-      name, status: traces[index].status === "fulfilled" ? "read" : "unavailable",
+    discovery_sources: queries.map(([name, , url], index) => ({
+      name, url, status: traces[index].status === "fulfilled" ? "read" : "unavailable",
     })),
   };
 }
