@@ -1,0 +1,29 @@
+name: Test area company discovery
+on:
+  push:
+    branches: [area-company-discovery]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts --omit=optional
+      - run: npm test
+      - run: npm run build
+      - name: Check that the built worker serves discovery
+        run: |
+          node --input-type=module <<'NODE'
+          import assert from 'node:assert/strict';
+          import worker from './dist/server/index.js';
+          const page = await worker.fetch(new Request('https://fixture.invalid/'), {});
+          assert.equal(page.status, 200);
+          const html = await page.text();
+          assert.match(html, /Discover companies and jobs/);
+          assert.match(html, /<option>HSR Layout<\/option>/);
+          NODE
