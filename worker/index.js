@@ -285,7 +285,11 @@ function boardLink(value, board) {
 function placesFromSchema(schema) {
   return [].concat(schema?.jobLocation ?? []).map(item => {
     const address = item?.address;
-    return clean(address?.addressLocality) || clean(address?.addressRegion) || clean(address);
+    const locality = clean(address?.addressLocality);
+    if (!inArea(locality, ["HSR Layout"]) && inArea(clean(address?.streetAddress), ["HSR Layout"])) {
+      return ["HSR Layout", locality].filter(Boolean).join(", ");
+    }
+    return locality || clean(address?.addressRegion) || clean(address);
   }).filter(Boolean);
 }
 
@@ -1055,11 +1059,12 @@ async function careerSearch(args) {
       const { provider, slug, host } = career.board;
       const candidates = await employerCandidates([provider, slug, company.name, host], now, budget, criteria.cities);
       const matching = searchJobs ? candidates.flatMap(candidate => {
-        if ((candidate.location && !inCareerCities(candidate.location, criteria.cities) &&
-            !/^(?:india|karnataka)$/i.test(candidate.location)) || candidate.date?.seconds >= JOB_WINDOW_SECONDS) return [];
+        // Feed locations can be missing or less precise than the live posting.
+        if (candidate.date?.seconds >= JOB_WINDOW_SECONDS) return [];
         const fit = matchesCareerProfile(candidate.title ?? "", candidate.description ?? "", criteria);
         return fit.accepted || !candidate.description ? [{ ...candidate, score: fit.score }] : [];
-      }).sort((a, b) => b.score - a.score || Number(Boolean(b.date)) - Number(Boolean(a.date))) : [];
+      }).sort((a, b) => Number(inCareerCities(b.location, criteria.cities)) - Number(inCareerCities(a.location, criteria.cities)) ||
+        b.score - a.score || Number(Boolean(b.date)) - Number(Boolean(a.date))) : [];
       const openings = candidates.filter(candidate => inCareerCities(candidate.location, criteria.cities)).length;
       return { ...career, status: "checked", openings, candidates: matching };
     } catch {
