@@ -1001,6 +1001,7 @@ async function verifyCareerCandidate(candidate, criteria, now, budget) {
       age_seconds: original.seconds, date_source: original === candidate.date ? "employer_first_published" : "live_jobposting",
       has_application_evidence: true, required_experience: experience.label,
       minimum_years: experience.minimum, maximum_years: experience.maximum, matching_skills: fit.matching,
+      skill_match_percentage: criteria.skills.length ? Math.round(100 * fit.matching.length / criteria.skills.length) : null,
       description: description.slice(0, 700) || null, recruiter_email: recruiterEmail(description), fit_score: fit.score,
       experience_match: experience.minimum === null || !Number.isFinite(years) ? "unverified" : "matches_years",
     } };
@@ -1498,6 +1499,9 @@ function showJobs(title, jobs, container = results) {
     const meta = [job.company, job.location, source, job.posting_date].filter(Boolean).join(" · ");
     if (meta) card.append(element("p", meta, "meta"));
     if (job.required_experience) card.append(element("p", job.required_experience, "meta"));
+    if (Number.isInteger(job.skill_match_percentage)) {
+      card.append(element("p", job.skill_match_percentage + "% of your selected skills mentioned"));
+    }
     if (job.matching_skills?.length) card.append(element("p", "Matching skills: " + job.matching_skills.join(", ")));
     if (job.description) card.append(element("p", job.description));
     if (job.recruiter_email) card.append(element("p", "Recruiter: " + job.recruiter_email));
