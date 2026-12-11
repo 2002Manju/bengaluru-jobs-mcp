@@ -45,6 +45,24 @@ jobs:
             const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
             const page = await response.text();
             const scripts = [...page.matchAll(/<script\b([^>]*)>/gi)].map(m => m[1].slice(0, 260));
+            const flight = [...page.matchAll(/self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)/g)].map(m => JSON.parse(m[1])).join("\n");
+            const keys = [...new Set([...flight.matchAll(/"([A-Za-z_][A-Za-z0-9_]{1,24})"\s*:/g)].map(m => m[1]))].slice(0,130);
+            const hsr = [...flight.matchAll(/HSR Layout/gi)];
+            const snippets = hsr.slice(0, 7).map(m => flight.slice(Math.max(0,m.index-75),m.index+100));
+            const records = flight.split("\n").flatMap(line=>{
+              const match = line.match(/^[a-f0-9]+:(.+)$/i);
+              if (!match) return [];
+              try { return [JSON.parse(match[1])]; } catch { return []; }
+            });
+            function arrays(value, list) {
+              if (value == null || typeof value !== "object") return;
+              if (Array.isArray(value) && value.length>10 && value[0] && typeof value[0]==="object" && !Array.isArray(value[0])) {
+                list.push({ length:value.length, keys:Object.keys(value[0]), sample:Object.fromEntries(Object.entries(value[0]).filter(([k])=>/^(name|website|location|area|category|neighborhood|stage|url|websiteUrl)$/i.test(k)))});
+              }
+              for (const v of Object.values(value)) arrays(v,list);
+            }
+            const groups=[]; for(const r of records) arrays(r,groups);
+            console.log(JSON.stringify({provider:"Map public records",bytes:flight.length,keys,hsrCount:hsr.length,snippets,groups:groups.slice(0,15)}));
             const i = page.toLowerCase().indexOf('hsr layout');
             const fieldNames = [...new Set([...page.matchAll(/["']([A-Za-z_][A-Za-z0-9_]{2,25})["']\s*:/g)].map(m => m[1]))].slice(0, 70);
             console.log(JSON.stringify({ provider: 'Bangalore Startup Map', status: response.status,
@@ -67,4 +85,12 @@ jobs:
                 errorTitle:r.ok ? undefined : (page.match(/<title>([^<]{1,120})<\/title>/i)?.[1] ?? page.slice(0,120)) }));
             } catch(error) { console.log(JSON.stringify({name,error:error.name})); }
           }
+          try {
+            const response=await fetch("https://deshpandestartups.org/portfolio/", {signal:AbortSignal.timeout(9000)});
+            const html=await response.text();
+            const matches=[...html.matchAll(/hubballi|hubli|startup-name|portfolio-item|incubatee|<img[^>]+alt="[^"]+"/gi)];
+            const snippets=matches.slice(0,40).map(m=>html.slice(Math.max(m.index-20,0),m.index+Math.min(m[0].length+35,130)));
+            const anchors = [...html.matchAll(/href=["'](https:\/\/[^"']+)["']/gi)].map(m=>m[1]).filter(u=>!/deshpande|fonts|facebook|instagram|google|linkedin|twitter|youtube|wordpress|w3.org|gravatar/.test(u));
+            console.log(JSON.stringify({provider:"Hubballi portfolio format",status:response.status,snippets,anchors:[...new Set(anchors)].slice(0,35)}));
+          } catch(error) { console.log(JSON.stringify({provider:"Hubballi portfolio format",error:error.name})); }
           NODE
