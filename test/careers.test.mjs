@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import worker from "../worker/index.js";
 import { estimateResumeExperience } from "../worker/experience.js";
+import { companiesFromStartupMap } from "../worker/discovery.js";
 
 const now = new Date("2026-12-09T16:00:00Z");
 const recent = "2026-12-09T10:00:00Z";
@@ -11,6 +12,7 @@ const employer = "https://job-boards.greenhouse.io/rubrik/jobs/";
 
 function directoryFixture(url) {
   if (url.hostname === "yc-oss.github.io") return Response.json([]);
+  if (url.hostname === "www.bangalorestartupmap.com") return new Response(null, { status: 503 });
   if (url.hostname !== "overpass-api.de") return null;
   const hsr = url.searchParams.get("data").includes("12.895");
   const rows = hsr ? [{ name: "Tiny Tech", website: "https://tinytech.dev", suburb: "HSR Layout" }] : [
@@ -229,4 +231,15 @@ test("continuation reaches every dynamically discovered employer and checks both
   assert.ok(total > 12);
   assert.equal(checked.size, total);
   assert.deepEqual(queriedPlaces, new Set(["Bangalore", "Bengaluru", "Hubli", "Hubballi"]));
+});
+
+test("reads and filters the Startup Map's public records without running its scripts", () => {
+  const startups = [
+    { kind: "startup", name: "Tiny Tech", sector: "SaaS", area: "HSR Layout", website: "https://tinytech.dev" },
+    { kind: "startup", name: "Elsewhere", sector: "SaaS", area: "Indiranagar", website: "https://elsewhere.dev" },
+    { kind: "vc", name: "Investor", sector: "Technology", area: "HSR Layout" },
+  ];
+  const data = "1:" + JSON.stringify(["$", "div", null, { startups }]);
+  const page = '<script>self.__next_f.push([1,' + JSON.stringify(data) + '])</script>';
+  assert.deepEqual(companiesFromStartupMap(page, ["HSR Layout"]).map(company => company.name), ["Tiny Tech"]);
 });
