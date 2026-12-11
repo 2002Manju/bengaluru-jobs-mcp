@@ -1,10 +1,12 @@
 import { estimateResumeExperience } from "./experience.js";
+import { careerBoard, discoverCompanies, inArea as inCareerCities, resolveCompanyCareers,
+  selectedCareerAreas as selectedCareerCities } from "./discovery.js";
 
 const VERSION = "2026-07-28";
 const SERVER = { name: "bengaluru-jobs", version: "1.2.1" };
 const RESUME_SEARCH = {
   name: "find_jobs_for_resume",
-  description: "Default tool for résumé-based job search. When the user uploads or selects a résumé and asks for jobs, read it in ChatGPT, extract up to three relevant job titles and evidenced skills and experience, then call this tool. Searches public company career feeds in Bengaluru and Hubballi. Matches skills independently of the job title. Prioritizes verified jobs from the last 24 hours and can expand to 72 or 96 hours. Filters by stated experience and skips duplicate listings. Send only the extracted job criteria. Use the selected résumé if several were uploaded.",
+  description: "Default tool for résumé-based job search. When the user uploads or selects a résumé and asks for jobs, read it in ChatGPT, extract up to three relevant job titles and evidenced skills and experience, then call this tool. Discovers employers in HSR Layout, Bengaluru, or Hubballi and checks their public career feeds. Matches skills independently of the job title. Prioritizes verified jobs from the last 24 hours and can expand to 72 or 96 hours. Filters by stated experience and skips duplicate listings. Send only the extracted job criteria. Use the selected résumé if several were uploaded.",
   inputSchema: {
     type: "object", additionalProperties: false,
     properties: {
@@ -753,82 +755,25 @@ function rpcError(id, code, message) {
   return Response.json({ jsonrpc: "2.0", id, error: { code, message } });
 }
 
-const CAREER_FEEDS = [
-  ["greenhouse", "razorpaysoftwareprivatelimited", "Razorpay", "razorpay.com"],
-  ["greenhouse", "rubrik", "Rubrik", "www.rubrik.com"],
-  ["greenhouse", "databricks", "Databricks", "databricks.com", "www.databricks.com"],
-  ["greenhouse", "okta", "Okta", "www.okta.com"],
-  ["greenhouse", "gleanwork", "Glean"],
-  ["greenhouse", "stripe", "Stripe", "stripe.com"],
-  ["greenhouse", "zscaler", "Zscaler"],
-  ["lever", "meesho", "Meesho"],
-  ["lever", "mindtickle", "Mindtickle"],
-  ["ashby", "sarvam", "Sarvam AI"],
-  ["ashby", "ema", "Ema"],
-  ["ultimez", "ultimez", "Ultimez Technology"],
-  ["greenhouse", "fivetran", "Fivetran", "www.fivetran.com"],
-  ["greenhouse", "samsara", "Samsara", "www.samsara.com"],
-  ["greenhouse", "gitlab", "GitLab"],
-  ["greenhouse", "mixpanel", "Mixpanel"],
-  ["greenhouse", "harnessinc", "Harness", "www.harness.io"],
-  ["greenhouse", "twilio", "Twilio"],
-  ["greenhouse", "elastic", "Elastic", "jobs.elastic.co"],
-  ["greenhouse", "mongodb", "MongoDB", "www.mongodb.com"],
-  ["greenhouse", "turing", "Turing"],
-  ["workday", "External_Career_Site", "Salesforce", "salesforce.wd12.myworkdayjobs.com"],
-  ["workday", "targetcareers", "Target", "target.wd5.myworkdayjobs.com"],
-  ["workday", "jobs-and-careers", "Philips", "philips.wd3.myworkdayjobs.com"],
-  ["workday", "external_experienced", "Adobe", "adobe.wd5.myworkdayjobs.com"],
-  ["workday", "NVIDIAExternalCareerSite", "NVIDIA", "nvidia.wd5.myworkdayjobs.com"],
-  ["workday", "External", "BrowserStack", "browserstack.wd3.myworkdayjobs.com"],
-];
 const GH_HOSTS = new Set(["job-boards.greenhouse.io", "boards.greenhouse.io"]);
 const SAFE_BOARD_HOSTS = new Set(RESUME_BOARDS.flatMap(({ domain, alias, site }) =>
   [domain, "www." + domain, alias, alias && "www." + alias, site]).filter(host => host && !host.includes("/")));
-const TARGET_CITIES = ["Bengaluru", "Hubballi"];
-
-function selectedCareerCities(location) {
-  const selected = clean(location);
-  if (!selected || /^both$/i.test(selected)) return TARGET_CITIES;
-  const cities = selected.split(/\s*,\s*/).map(city =>
-    /^(?:bengaluru|bangalore)$/i.test(city) ? "Bengaluru" : /^(?:hubballi|hubli)$/i.test(city) ? "Hubballi" : null);
-  if (cities.some(city => !city)) throw new Error("Choose Bengaluru, Hubballi, or both.");
-  return [...new Set(cities)];
-}
-
-function inCareerCities(location, cities) {
-  return cities.some(city => (city === "Bengaluru" ? /\b(?:bengaluru|bangalore)\b/i : /\b(?:hubballi|hubli)\b/i).test(location));
-}
-
 function careerLink(value) {
   if (typeof value !== "string" || value.length > 1500) return null;
   let url;
   try { url = new URL(value); } catch { return null; }
   if (url.protocol !== "https:" || url.username || url.password || url.port) return null;
   const host = url.hostname;
-  const workday = CAREER_FEEDS.find(([provider, site, , domain]) => provider === "workday" && domain === host &&
-    url.pathname.startsWith("/" + site + "/job/"));
-  if (workday) {
+  const workday = careerBoard(url.href);
+  if (workday?.provider === "workday" && new RegExp("^/(?:[a-z]{2}-[a-z]{2}/)?" + workday.slug + "/job/", "i").test(url.pathname)) {
     const id = url.pathname.match(/_([a-z0-9-]+)(?:\/apply)?\/?$/i)?.[1];
     if (id) return { provider: "workday", key: "workday:" + host + ":" + id, url: url.origin + url.pathname };
   }
-  const ultimez = ["ultimez.com", "www.ultimez.com"].includes(host) &&
-    url.pathname.match(/^\/career\/(\d+)-[a-z0-9-]+(\/apply)?\/?$/i);
-  if (ultimez) return { provider: "ultimez", key: "ultimez:" + ultimez[1],
-    url: "https://ultimez.com" + url.pathname.replace(/\/$/, "") + "/" };
   const greenhouse = GH_HOSTS.has(host) && url.pathname.match(/^\/([a-z0-9_-]+)\/jobs\/(\d+)\/?$/i);
   if (greenhouse) {
     const [, slug, id] = greenhouse;
     return { provider: "greenhouse", slug, id, key: "greenhouse:" + slug + ":" + id,
       url: "https://job-boards.greenhouse.io/" + slug + "/jobs/" + id };
-  }
-  const employer = CAREER_FEEDS.find(([provider, , , ...hosts]) => provider === "greenhouse" && hosts.includes(host));
-  if (employer && /^\/(?:company\/)?(?:careers|jobs)(?:\/|$)/.test(url.pathname)) {
-    const id = url.searchParams.get("gh_jid") || url.pathname.match(/(?:[./])(\d+)\/?$/)?.[1];
-    if (/^\d+$/.test(id ?? "")) {
-      return { ...careerLink("https://job-boards.greenhouse.io/" + employer[1] + "/jobs/" + id),
-        url: url.origin + url.pathname + "?gh_jid=" + id };
-    }
   }
   const provider = host === "jobs.lever.co" ? "lever" : host === "jobs.ashbyhq.com" ? "ashby" : null;
   const posting = provider && url.pathname.match(/^\/([a-z0-9_-]+)\/([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(\/(?:apply|application))?\/?$/i);
@@ -894,21 +839,6 @@ async function employerCandidates([provider, slug, employer, domain], now, budge
       }
     }
     return [...candidates.values()];
-  }
-  if (provider === "ultimez") {
-    const feed = "https://ultimez.com/career/?type=jobs";
-    const response = await careerResponse(feed, "text/html", budget);
-    if (!response.ok || !response.headers.get("content-type")?.includes("text/html")) {
-      await response.body?.cancel();
-      throw new Error("The career page could not be read.");
-    }
-    const page = await readHTML(response, 1000000);
-    const links = new Map();
-    for (const [, path] of page.matchAll(/\bhref=["'](\/career\/\d+-[a-z0-9-]+\/?)["']/gi)) {
-      const link = careerLink(new URL(path, feed).href);
-      if (link) links.set(link.key, { link, employer });
-    }
-    return [...links.values()];
   }
   const data = await careerJSON(firstPartyFeedURL(provider, slug), 12000000, budget);
   const rows = provider === "lever" ? data : data.jobs;
@@ -1086,32 +1016,49 @@ function careerCriteria(args) {
     experience, cities: selectedCareerCities(args.location) };
 }
 
+async function readCompanyPage(url, budget) {
+  // The reader retrieves the directory's public website while the worker's
+  // outbound requests stay limited to named public service hosts.
+  const response = await careerResponse("https://r.jina.ai/" + url, "text/plain", budget);
+  if (!response.ok || !response.headers.get("content-type")?.includes("text/plain")) {
+    await response.body?.cancel();
+    throw new Error("The company page could not be read.");
+  }
+  return readHTML(response, 1000000);
+}
+
 async function careerSearch(args) {
   const criteria = careerCriteria(args);
-  if (!criteria.skills.length && !criteria.titles.length) throw new Error("Enter skills or a job title to search.");
   const now = Math.floor(Date.now() / 1000);
   const budget = { remaining: 45 };
+  const discovery = await discoverCompanies(criteria.cities, (url, bytes) => careerJSON(url, bytes, budget));
   const cursor = args.cursor ?? 0;
-  if (!Number.isInteger(cursor) || cursor < 0 || cursor >= CAREER_FEEDS.length) throw new Error("Invalid employer search cursor.");
-  let end = cursor;
-  let discoveryRequests = 0;
-  while (end < CAREER_FEEDS.length && discoveryRequests < 12) {
-    discoveryRequests += CAREER_FEEDS[end][0] === "workday" ? criteria.cities.length * 2 : 1;
-    end++;
-  }
-  const feeds = CAREER_FEEDS.slice(cursor, end);
-  const results = await Promise.allSettled(feeds.map(async feed => {
-    const candidates = await employerCandidates(feed, now, budget, criteria.cities);
-    return candidates.flatMap(candidate => {
-      if ((candidate.location && !inCareerCities(candidate.location, criteria.cities) &&
-          !/^(?:india|karnataka)$/i.test(candidate.location)) || candidate.date?.seconds >= JOB_WINDOW_SECONDS) return [];
-      const fit = matchesCareerProfile(candidate.title ?? "", candidate.description ?? "", criteria);
-      return fit.accepted || !candidate.description ? [{ ...candidate, score: fit.score }] : [];
-    }).sort((a, b) => b.score - a.score || Number(Boolean(b.date)) - Number(Boolean(a.date)));
+  if (!Number.isInteger(cursor) || cursor < 0 || cursor > discovery.companies.length) throw new Error("Invalid employer search cursor.");
+  const end = Math.min(discovery.companies.length, cursor + 4);
+  const companies = discovery.companies.slice(cursor, end);
+  const searchJobs = criteria.skills.length > 0 || criteria.titles.length > 0;
+
+  const results = await Promise.all(companies.map(async company => {
+    let career;
+    try {
+      career = await resolveCompanyCareers(company, url => readCompanyPage(url, budget));
+      if (!career.board) return { ...career, candidates: [], openings: null };
+      const { provider, slug, host } = career.board;
+      const candidates = await employerCandidates([provider, slug, company.name, host], now, budget, criteria.cities);
+      const matching = searchJobs ? candidates.flatMap(candidate => {
+        if ((candidate.location && !inCareerCities(candidate.location, criteria.cities) &&
+            !/^(?:india|karnataka)$/i.test(candidate.location)) || candidate.date?.seconds >= JOB_WINDOW_SECONDS) return [];
+        const fit = matchesCareerProfile(candidate.title ?? "", candidate.description ?? "", criteria);
+        return fit.accepted || !candidate.description ? [{ ...candidate, score: fit.score }] : [];
+      }).sort((a, b) => b.score - a.score || Number(Boolean(b.date)) - Number(Boolean(a.date))) : [];
+      return { ...career, status: "checked", openings: candidates.length, candidates: matching };
+    } catch {
+      return { company, career_page: career?.career_page ?? null, status: "unavailable", openings: null, candidates: [] };
+    }
   }));
   // Take one listing from each employer first, then use the remaining
   // request budget for more listings, redirects and application checks.
-  const queues = results.flatMap(result => result.status === "fulfilled" && result.value.length ? [result.value] : []);
+  const queues = results.map(result => result.candidates).filter(queue => queue.length);
   const eligible = queues.reduce((sum, queue) => sum + queue.length, 0);
   const ordered = [];
   while (queues.some(queue => queue.length)) {
@@ -1131,9 +1078,12 @@ async function careerSearch(args) {
   const count = status => checked.filter(result => result.status === status).length;
   return { jobs: relevant.slice(0, limit), recommended: relevant.slice(0, limit),
     recommended_count: relevant.length, matching_count: relevant.length, window_hours: window,
-    searched_employers: feeds.flatMap((feed, i) => results[i].status === "fulfilled" ? [feed[2]] : []),
-    partial_errors: feeds.flatMap((feed, i) => results[i].status === "rejected" ? [{ company: feed[2] }] : []),
-    next_cursor: end < CAREER_FEEDS.length ? end : null, employer_sources: CAREER_FEEDS.length,
+    searched_employers: results.filter(result => result.status === "checked").map(result => result.company.name),
+    partial_errors: results.filter(result => result.status === "unavailable").map(result => ({ company: result.company.name })),
+    companies: results.map(result => ({ ...result.company, career_page: result.career_page,
+      status: result.status, openings: result.openings })),
+    discovery_sources: discovery.discovery_sources,
+    next_cursor: end < discovery.companies.length ? end : null, employer_sources: discovery.companies.length,
     city_counts: Object.fromEntries(criteria.cities.map(city => [city, relevant.filter(job => inCareerCities(job.location, [city])).length])),
     eligible_candidates: eligible, checked_candidates: checked.length, unchecked_candidate_count: eligible - checked.length,
     date_unverified_count: count("date_unverified"), application_unverified_count: count("application_unverified"),
@@ -1153,7 +1103,7 @@ async function checkCareerLink(args) {
       const row = await careerJSON("https://boards-api.greenhouse.io/v1/boards/" + link.slug + "/jobs/" + id, 450000, budget);
       if (String(row.id) === id) {
         candidate = feedCandidate(row, "greenhouse", link.slug,
-          CAREER_FEEDS.find(feed => feed[1] === link.slug)?.[2], now) ?? { link };
+          null, now) ?? { link };
         candidate.link = link;
       }
     } catch { /* The official listing can still supply its own evidence. */ }
@@ -1193,7 +1143,7 @@ input,textarea,select,button{font:inherit}input[type=file]{background:#f8fbf7}in
   <div><label for="roles">Job titles</label><input id="roles" maxlength="210" placeholder="Full Stack Developer, Backend Developer" aria-describedby="roles-hint"><p class="hint" id="roles-hint">Optional when skills are provided. Enter up to three titles.</p></div>
   <div><label for="skills">Skills <span class="hint">(optional)</span></label><input id="skills" maxlength="900" placeholder="React, Node.js, TypeScript"></div>
   <div class="grid">
-    <div><label for="city">Location</label><select id="city"><option value="both">Bengaluru and Hubballi</option><option>Bengaluru</option><option>Hubballi</option></select></div>
+    <div><label for="city">Location</label><select id="city"><option value="both">Bengaluru and Hubballi</option><option>Bengaluru</option><option>HSR Layout</option><option>Hubballi</option></select></div>
     <div><label for="years">Override experience in years <span class="hint">(optional)</span></label><input id="years" type="number" min="0" max="65" step="any" inputmode="decimal" placeholder="3" aria-describedby="years-hint"><p class="hint" id="years-hint">Leave blank to use the résumé estimate when dated roles are available.</p></div>
   </div>
   <p class="hint" id="experience-summary" role="status"></p>
@@ -1204,7 +1154,7 @@ input,textarea,select,button{font:inherit}input[type=file]{background:#f8fbf7}in
     <button type="button" class="secondary" id="extract">Use this résumé</button>
     <p class="hint" id="resume-status" role="status"></p>
   </details>
-  <button type="submit" class="primary" id="submit">Search company careers</button>
+  <button type="submit" class="primary" id="submit">Discover companies and jobs</button>
 </form>
 <form id="job-link-form">
   <div><label for="job-link">Check a job link</label><input id="job-link" type="url" maxlength="1500" required placeholder="https://…" aria-describedby="job-link-hint">
@@ -1214,6 +1164,7 @@ input,textarea,select,button{font:inherit}input[type=file]{background:#f8fbf7}in
   <section id="job-link-result"></section>
 </form>
 <p id="status" role="status" aria-live="polite"></p>
+<section id="companies" aria-label="Company discovery results"></section>
 <section id="results" aria-label="Job search results"></section>
 </main>
 <script>
@@ -1550,8 +1501,8 @@ form.addEventListener("submit", async event => {
   if (loadingFile || searching) return;
   const titles = split(roles.value);
   const tags = split(skills.value);
-  if ((!titles.length && !tags.length) || titles.length > 3 || titles.some(title => title.length > 70)) {
-    status.textContent = "Enter skills or up to three job titles, each 70 characters or fewer.";
+  if (titles.length > 3 || titles.some(title => title.length > 70)) {
+    status.textContent = "Enter up to three job titles, each 70 characters or fewer.";
     return;
   }
   if (tags.length > 20 || tags.some(tag => tag.length > 45)) {
@@ -1565,10 +1516,12 @@ form.addEventListener("submit", async event => {
   submit.disabled = true;
   resumeInput.disabled = true;
   results.replaceChildren();
-  status.textContent = "Searching company career feeds…";
+  const companyResults = document.getElementById("companies");
+  companyResults.replaceChildren();
+  status.textContent = "Discovering companies in the selected area…";
   try {
     const jobs = new Map();
-    const data = { searched_employers: [], partial_errors: [], city_counts: {}, window_hours: 24,
+    const data = { searched_employers: [], partial_errors: [], companies: [], discovery_sources: [], city_counts: {}, window_hours: 24,
       date_unverified_count: 0, application_unverified_count: 0, link_unverified_count: 0,
       experience_mismatch_count: 0, unchecked_candidate_count: 0 };
     let cursor = 0;
@@ -1580,6 +1533,8 @@ form.addEventListener("submit", async event => {
       for (const job of batch.jobs ?? []) jobs.set(job.listing_url, job);
       data.searched_employers.push(...batch.searched_employers);
       data.partial_errors.push(...batch.partial_errors);
+      data.companies.push(...batch.companies);
+      data.discovery_sources = batch.discovery_sources;
       for (const key of ["date_unverified_count", "application_unverified_count", "link_unverified_count",
                          "experience_mismatch_count", "unchecked_candidate_count"]) data[key] += batch[key] ?? 0;
       data.window_hours = Math.max(data.window_hours, batch.window_hours);
@@ -1590,16 +1545,42 @@ form.addEventListener("submit", async event => {
     data.recommended = [...jobs.values()].sort((a, b) => Number(a.age_seconds >= 86400) - Number(b.age_seconds >= 86400) ||
       b.fit_score - a.fit_score || a.age_seconds - b.age_seconds);
     data.recommended_count = data.recommended.length;
-    if (city.value !== "Hubballi") data.city_counts.Bengaluru = data.recommended.filter(job => /\\b(?:bengaluru|bangalore)\\b/i.test(job.location)).length;
-    if (city.value !== "Bengaluru") data.city_counts.Hubballi = data.recommended.filter(job => /\\b(?:hubballi|hubli)\\b/i.test(job.location)).length;
+    if (city.value === "HSR Layout") data.city_counts["HSR Layout"] = data.recommended.filter(job => /\\bhsr\\s+(?:layout|sector)\\b/i.test(job.location)).length;
+    if (city.value === "both" || city.value === "Bengaluru") data.city_counts.Bengaluru = data.recommended.filter(job => /\\b(?:bengaluru|bangalore)\\b/i.test(job.location)).length;
+    if (city.value === "both" || city.value === "Hubballi") data.city_counts.Hubballi = data.recommended.filter(job => /\\b(?:hubballi|hubli)\\b/i.test(job.location)).length;
     const count = data.recommended_count;
-    status.textContent = count ? count + (count === 1 ? " recent match." : " recent matches.")
+    status.textContent = !tags.length && !titles.length ? "Company discovery complete." : count ? count + (count === 1 ? " recent match." : " recent matches.")
       : "No listings passed the posting-date and application checks within " + data.window_hours + " hours.";
     if (data.date_unverified_count) status.textContent += " Hidden " + data.date_unverified_count + " without a confirmed posting date.";
     if (data.link_unverified_count || data.application_unverified_count) status.textContent += " Some listings could not be verified on their job boards.";
     if (data.experience_mismatch_count) status.textContent += " Skipped " + data.experience_mismatch_count + " with a different experience requirement.";
     if (data.city_counts) status.textContent += " " + Object.entries(data.city_counts).map(([city, count]) => city + " " + count).join(" · ") + ".";
-    status.textContent += " " + data.searched_employers.length + " of " + data.employer_sources + " employer sources responded.";
+    status.textContent += " " + data.employer_sources + " companies discovered · " + data.searched_employers.length + " career feeds checked.";
+    const unavailable = data.discovery_sources.filter(source => source.status !== "read");
+    if (unavailable.length) status.textContent += " Unavailable directories: " + unavailable.map(source => source.name).join(", ") + ".";
+    if (data.companies.length) {
+      companyResults.append(element("h2", "Companies found"));
+      const list = element("ul", "");
+      const labels = {
+        checked: "Career feed checked", website_missing: "Website missing",
+        careers_not_found: "Careers page missing", board_unsupported: "Careers page found · feed unsupported",
+        board_ambiguous: "More than one hiring board", unavailable: "Career source unavailable",
+      };
+      for (const company of data.companies) {
+        const item = element("li", company.name + " · " + company.location + " · " + (labels[company.status] ?? company.status));
+        if (company.openings !== null) item.append(document.createTextNode(" · " + company.openings + " listed openings"));
+        for (const [label, url] of [["Website", company.website], ["Careers", company.career_page]]) {
+          if (!url) continue;
+          const link = element("a", label);
+          link.href = url;
+          link.target = "_blank";
+          link.rel = "noopener noreferrer";
+          item.append(document.createTextNode(" · "), link);
+        }
+        list.append(item);
+      }
+      companyResults.append(list);
+    }
     if (data.partial_errors?.length) status.textContent += " Some career feeds could not be read.";
     if (data.unchecked_candidate_count) status.textContent += " Some candidates were outside the verification limit.";
     showJobs("Verified recent matches", data.recommended);
