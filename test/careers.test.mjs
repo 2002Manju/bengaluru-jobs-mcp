@@ -9,6 +9,21 @@ const old = "2026-11-12T10:00:00Z";
 const applyForm = '<form id="application-form"><input name="email" type="email"><button type="submit">Submit application</button></form>';
 const employer = "https://job-boards.greenhouse.io/rubrik/jobs/";
 
+function directoryFixture(url) {
+  if (url.hostname === "yc-oss.github.io") return Response.json([]);
+  if (url.hostname !== "overpass-api.de") return null;
+  const hsr = url.searchParams.get("data").includes("12.895");
+  const rows = hsr ? [{ name: "Tiny Tech", website: "https://tinytech.dev", suburb: "HSR Layout" }] : [
+    { name: "Rubrik", website: "https://job-boards.greenhouse.io/rubrik" },
+    ...Array.from({ length: 13 }, (_, i) => ({ name: "Tech " + String(i).padStart(2, "0"),
+      website: "https://job-boards.greenhouse.io/tech" + i })),
+    { name: "ZZ Workday", website: "https://fixture.wd5.myworkdayjobs.com/External" },
+  ];
+  return Response.json({ elements: rows.map(row => ({ tags: {
+    office: "it", name: row.name, website: row.website, "addr:suburb": row.suburb,
+  } })) });
+}
+
 function html(schema, content = applyForm) {
   return new Response('<script type="application/ld+json">' + JSON.stringify(schema) + '</script>' + content,
     { headers: { "Content-Type": "text/html" } });
@@ -48,11 +63,12 @@ test("matches by skills in either city, preserves distinct requisitions, and dec
     content: "Build React and TypeScript interfaces.", first_published: id === 104 ? old : recent }));
   t.mock.method(globalThis, "fetch", async input => {
     const url = new URL(input);
+    const directory = directoryFixture(url);
+    if (directory) return directory;
     seen.push(url.href);
     if (url.hostname === "boards-api.greenhouse.io") return Response.json({ jobs: url.pathname.includes("/rubrik/") ? rows : [] });
     if (url.hostname === "api.lever.co") return Response.json([]);
     if (url.hostname === "api.ashbyhq.com") return Response.json({ jobs: [] });
-    if (url.hostname === "ultimez.com") return new Response("No openings", { headers: { "Content-Type": "text/html" } });
     const id = Number(url.pathname.split("/").at(-1));
     if (id === 103) return html(schema(id), '<button>Apply Now</button>');
     if (id === 105) return html(schema(id, { jobLocation: { address: { addressLocality: "Pune" } } }));
@@ -76,6 +92,8 @@ test("never treats Ashby's last-published date or an unrelated redirect as verif
   const calls = [];
   t.mock.method(globalThis, "fetch", async input => {
     const url = new URL(input);
+    const directory = directoryFixture(url);
+    if (directory) return directory;
     calls.push(url.href);
     if (url.href === link) return html(schema(1, { url: link }));
     if (url.hostname === "boards-api.greenhouse.io") return Response.json({ id: 1001, first_published: recent });
@@ -96,10 +114,11 @@ test("an incidental résumé skill is insufficient and internships do not satisf
   const checks = new Set();
   t.mock.method(globalThis, "fetch", async input => {
     const url = new URL(input);
+    const directory = directoryFixture(url);
+    if (directory) return directory;
     if (url.hostname === "boards-api.greenhouse.io") return Response.json({ jobs: url.pathname.includes("/rubrik/") ? rows : [] });
     if (url.hostname === "api.lever.co") return Response.json([]);
     if (url.hostname === "api.ashbyhq.com") return Response.json({ jobs: [] });
-    if (url.hostname === "ultimez.com") return new Response("No openings", { headers: { "Content-Type": "text/html" } });
     const id = Number(url.pathname.split("/").at(-1));
     checks.add(id);
     return html(schema(id, { description: "Key responsibilities: Build React and TypeScript interfaces. " +
@@ -118,6 +137,8 @@ test("checks a pasted public job before returning its application link", async t
   const link = employer + "2001";
   t.mock.method(globalThis, "fetch", async input => {
     const url = new URL(input);
+    const directory = directoryFixture(url);
+    if (directory) return directory;
     if (url.hostname === "boards-api.greenhouse.io") return Response.json({ id: 2001, first_published: recent });
     assert.equal(url.href, link);
     return html(schema(2001));
@@ -127,21 +148,33 @@ test("checks a pasted public job before returning its application link", async t
   assert.equal(result.job.apply_link, link);
 });
 
-test("checks a Hubballi employer's public careers page and same-job application", async t => {
+test("discovers an HSR employer, follows its official careers page, and shows a verified job", async t => {
   t.mock.method(Date, "now", () => +now);
-  const link = "https://ultimez.com/career/24-product-engineer/";
+  const link = "https://job-boards.greenhouse.io/tinytech/jobs/24";
   t.mock.method(globalThis, "fetch", async input => {
     const url = new URL(input);
-    if (url.hostname === "boards-api.greenhouse.io" || url.hostname === "api.ashbyhq.com") return Response.json({ jobs: [] });
-    if (url.hostname === "api.lever.co") return Response.json([]);
-    if (url.pathname === "/career/") return new Response('<a href="/career/24-product-engineer/">Open role</a>',
-      { headers: { "Content-Type": "text/html" } });
-    const job = schema(24, { url: link, hiringOrganization: { name: "Ultimez Technology" } });
-    return url.href === link ? html(job, '<a href="/career/24-product-engineer/apply/">Apply</a>') : html(job);
+    const directory = directoryFixture(url);
+    if (directory) return directory;
+    if (url.hostname === "r.jina.ai") {
+      const markdown = url.href.endsWith("/careers")
+        ? "[Apply for jobs](https://job-boards.greenhouse.io/tinytech)"
+        : "[Careers](https://tinytech.dev/careers)";
+      return new Response(markdown, { headers: { "Content-Type": "text/plain" } });
+    }
+    if (url.hostname === "boards-api.greenhouse.io") {
+      return Response.json({ jobs: [{ id: 24, title: "Product Engineer", location: { name: "HSR Layout, Bengaluru" },
+        content: "Build React and TypeScript interfaces.", first_published: recent }] });
+    }
+    assert.equal(url.href, link);
+    return html(schema(24, { url: link, hiringOrganization: { name: "Tiny Tech" },
+      jobLocation: { address: { addressLocality: "HSR Layout" } } }));
   });
-  const result = await dispatch("/search", { source: "careers", skills: ["React", "TypeScript"], location: "Hubballi" });
-  assert.equal(result.city_counts.Hubballi, 1);
-  assert.equal(result.jobs[0].apply_link, link + "apply/");
+  const result = await dispatch("/search", { source: "careers", skills: ["React", "TypeScript"], location: "HSR Layout" });
+  assert.equal(result.city_counts["HSR Layout"], 1);
+  assert.equal(result.jobs[0].apply_link, link);
+  assert.equal(result.companies[0].name, "Tiny Tech");
+  assert.equal(result.companies[0].career_page, "https://tinytech.dev/careers");
+  assert.equal(result.companies[0].status, "checked");
 });
 
 test("uses the available request budget to verify candidates beyond the first eleven", async t => {
@@ -150,10 +183,11 @@ test("uses the available request budget to verify candidates beyond the first el
     location: { name: "Hubballi" }, content: "Build React and TypeScript interfaces.", first_published: recent }));
   t.mock.method(globalThis, "fetch", async input => {
     const url = new URL(input);
+    const directory = directoryFixture(url);
+    if (directory) return directory;
     if (url.hostname === "boards-api.greenhouse.io") return Response.json({ jobs: url.pathname.includes("/rubrik/") ? rows : [] });
     if (url.hostname === "api.ashbyhq.com") return Response.json({ jobs: [] });
     if (url.hostname === "api.lever.co") return Response.json([]);
-    if (url.hostname === "ultimez.com") return new Response("No openings", { headers: { "Content-Type": "text/html" } });
     const id = Number(url.pathname.split("/").at(-1));
     return html(schema(id), id === 511 ? applyForm : "");
   });
@@ -163,18 +197,19 @@ test("uses the available request budget to verify candidates beyond the first el
   assert.deepEqual(result.jobs.map(job => job.listing_url), [employer + "511"]);
 });
 
-test("continuation reaches every configured employer source and checks both cities", async t => {
+test("continuation reaches every dynamically discovered employer and checks both cities", async t => {
   t.mock.method(Date, "now", () => +now);
   const queriedPlaces = new Set();
   t.mock.method(globalThis, "fetch", async (input, options) => {
     const url = new URL(input);
+    const directory = directoryFixture(url);
+    if (directory) return directory;
     if (url.hostname.endsWith(".myworkdayjobs.com")) {
       assert.equal(options.method, "POST");
       assert.equal(options.redirect, "manual");
       queriedPlaces.add(JSON.parse(options.body).searchText);
       return Response.json({ jobPostings: [] });
     }
-    if (url.hostname === "ultimez.com") return new Response("No openings", { headers: { "Content-Type": "text/html" } });
     if (url.hostname === "api.lever.co") return Response.json([]);
     return Response.json({ jobs: [] });
   });
