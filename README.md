@@ -1,6 +1,6 @@
 # Bengaluru Jobs MCP
 
-Discover technology companies by area in HSR Layout, Bengaluru, and Hubballi with OpenStreetMap office records and the YC company directory. The website lists discovered companies, their official sites, and careers-page status. The public Jina Reader service locates employer-linked hiring boards. It receives only public company URLs. The worker checks eligible public hiring boards in batches and requires the original posting date and an active same-job application form. Directory coverage and custom careers sites can be incomplete. Optional legacy job-board searches use Brave.
+Discover technology companies by area in HSR Layout, Bengaluru, and Hubballi with public Bangalore Startup Map records, OpenStreetMap office records, and the YC company directory. Startup Map records are attributed in the company results. The website lists discovered companies, their official sites, and careers-page status. The public Jina Reader service locates employer-linked hiring boards. It receives only public company URLs. The worker checks eligible public hiring boards in batches and requires the original posting date and an active same-job application form. Directory coverage and custom careers sites can be incomplete. Optional legacy job-board searches use Brave.
 
 ## Set up the project once
 
