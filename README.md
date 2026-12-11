@@ -1,6 +1,6 @@
 # Bengaluru Jobs MCP
 
-Search public company career feeds in Bengaluru and Hubballi using résumé skills. The website searches the configured sources in successive batches and reports how many responded. Searches start with the last 24 hours and widen to 72 or 96 hours when needed. A confirmed original posting date and a live application form are required. The website also checks pasted job-detail links from supported career platforms and job portals. The optional legacy job-board searches use Brave.
+Discover technology companies by area in HSR Layout, Bengaluru, and Hubballi with OpenStreetMap office records and the YC company directory. The website lists discovered companies, their official sites, and careers-page status. The public Jina Reader service locates employer-linked hiring boards. It receives only public company URLs. The worker checks eligible public hiring boards in batches and requires the original posting date and an active same-job application form. Directory coverage and custom careers sites can be incomplete. Optional legacy job-board searches use Brave.
 
 ## Set up the project once
 
@@ -106,7 +106,7 @@ Ask the app:
 
 > Use Bengaluru Jobs MCP to find Full Stack Developer jobs in Bengaluru posted in the last four days.
 
-For a résumé search, share the file with the app or tell the coding agent which local résumé to read. Ask it to extract relevant skills and dated work history, then call `find_jobs_for_resume`. Choose Bengaluru, Hubballi, or both. Internships and full-time work are estimated separately with overlapping months counted once in the total. For pasted jobs, use `check_job_link`.
+For a résumé search, share the file with the app or tell the coding agent which local résumé to read. Ask it to extract relevant skills and dated work history, then call `find_jobs_for_resume`. Choose HSR Layout, Bengaluru, Hubballi, or both cities. Internships and full-time work are estimated separately with overlapping months counted once in the total. For pasted jobs, use `check_job_link`.
 
 If the server is missing, check that Node is installed and the script path points to your project folder. If Brave rejects the key, confirm that the key belongs to your own active Search API plan, update `.env`, and restart the app.
 
