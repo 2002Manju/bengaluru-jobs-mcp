@@ -164,12 +164,12 @@ test("discovers an HSR employer, follows its official careers page, and shows a 
       return new Response(markdown, { headers: { "Content-Type": "text/plain" } });
     }
     if (url.hostname === "boards-api.greenhouse.io") {
-      return Response.json({ jobs: [{ id: 24, title: "Product Engineer", location: { name: "HSR Layout, Bengaluru" },
+      return Response.json({ jobs: [{ id: 24, title: "Product Engineer", location: { name: "Bengaluru" },
         content: "Build React and TypeScript interfaces.", first_published: recent }] });
     }
     assert.equal(url.href, link);
     return html(schema(24, { url: link, hiringOrganization: { name: "Tiny Tech" },
-      jobLocation: { address: { addressLocality: "HSR Layout" } } }));
+      jobLocation: { address: { addressLocality: "Bengaluru", streetAddress: "HSR Layout, Sector 2" } } }));
   });
   const result = await dispatch("/search", { source: "careers", skills: ["React", "TypeScript"], location: "HSR Layout" });
   assert.equal(result.city_counts["HSR Layout"], 1);
